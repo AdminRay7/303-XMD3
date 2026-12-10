@@ -1,7 +1,12 @@
-// config.js — 303-XMD · THE LAST KEY
+// config.js — 303-XMD · THE LAST KEY (ESM)
 // Reads from process.env first (Render / .env), then falls back to safe defaults.
 // Your actual credentials live in .env — never in this file.
 
+import { createRequire } from "module";
+const require = createRequire(import.meta.url);
+const pkg = require("./package.json");
+
+// ── Helpers (all defined BEFORE use) ───────────────────────
 function bool(v, fallback = false) {
     if (v === undefined || v === null || v === "") return fallback;
     if (typeof v === "boolean") return v;
@@ -23,22 +28,45 @@ function cleanOwner(v) {
 }
 
 function list(v) {
+    // lowercase list — use for words/emojis/country codes
     return String(v || "")
         .split(",")
         .map(s => s.trim().toLowerCase())
         .filter(Boolean);
 }
 
+function listRaw(v) {
+    // case-preserving list — use for JIDs / URLs
+    return String(v || "")
+        .split(",")
+        .map(s => s.trim())
+        .filter(Boolean);
+}
+
+function normalizeMedia(v) {
+    if (v === undefined || v === null || v === "" || v === false) return "off";
+    const s = String(v).toLowerCase().trim();
+    if (s === "false" || s === "off" || s === "0") return "off";
+    const allowed = ["all", "image", "photo", "video", "sticker", "document", "audio"];
+    if (!allowed.includes(s)) return "off";
+    return s === "photo" ? "image" : s;
+}
+
 const env = process.env;
 
-module.exports = {
+// ── Pre-compute arrays so `||` fallbacks behave correctly ──
+const _channelEmojis = list(env.CHANNEL_EMOJIS);
+const _scamWords     = list(env.SCAM_WORDS);
+const _pornWords     = list(env.PORN_WORDS);
+
+const config = {
     // ── Bot identity ────────────────────────────────────────
     botName:      env.BOT_NAME      || "303-XMD",
     tagline:      "The Last Key",
     ownerNumber:  cleanOwner(env.OWNER_NUMBER || "254794376595"),
     ownerName:    env.OWNER_NAME    || "mr presenter",
     adminEmail:   env.ADMIN_EMAIL   || "ryanobanga243@gmail.com",
-    version:      env.VERSION       || "2.0.0",
+    version:      env.VERSION       || pkg.version,
     footer:       env.FOOTER        || "303-XMD — THE LAST KEY",
     prefix:       env.PREFIX        || ".",
 
@@ -68,7 +96,7 @@ module.exports = {
     autoOnline:    bool(env.AUTO_ONLINE, true),
     anticall:      bool(env.ANTICALL, true),
     antibug:       bool(env.ANTIBUG, true),
-    antispam:      bool(env.ANTISPAM, true),
+    antispam:      bool(env.ANTISPAM, true),   // ⚠️ blocks permanently on 5 msgs/min
     antilink:      bool(env.ANTILINK, false),
     antidelete:    bool(env.ANTIDELETE, true),
     antimedia:     normalizeMedia(env.ANTIMEDIA),
@@ -89,7 +117,10 @@ module.exports = {
     autoReactChannel:     bool(env.AUTO_REACT_CHANNEL, true),
     autoSubscribeChannel: bool(env.AUTO_SUBSCRIBE_CHANNEL, true),
     logChannelPosts:      bool(env.LOG_CHANNEL_POSTS, true),
-    channelEmojis:        list(env.CHANNEL_EMOJIS) || ["🔑", "🔥", "⭐", "✨", "💯", "🚀", "👑"],
+    // Fixed: fallback now actually applies when env var is empty
+    channelEmojis:        _channelEmojis.length
+        ? _channelEmojis
+        : ["🔑", "🔥", "⭐", "✨", "💯", "🚀", "👑"],
     forwardChannelTo:     env.FORWARD_CHANNEL_TO || "",
     crossPostWebhook:     env.CROSS_POST_WEBHOOK || "",
 
@@ -102,11 +133,11 @@ module.exports = {
     autoblock: list(env.AUTOBLOCK),
 
     // ── Word filters (always lowercase) ─────────────────────
-    scamWords: list(env.SCAM_WORDS) .length
-        ? list(env.SCAM_WORDS)
+    scamWords: _scamWords.length
+        ? _scamWords
         : ["free money", "lottery", "winner", "cash prize"],
-    pornWords: list(env.PORN_WORDS).length
-        ? list(env.PORN_WORDS)
+    pornWords: _pornWords.length
+        ? _pornWords
         : ["porn", "xxx", "adult", "nude", "sex"],
 
     // ── Optional extras (unused by core — safe to remove) ──
@@ -116,11 +147,4 @@ module.exports = {
     menuImage:  env.MENU_IMAGE  || ""
 };
 
-// ── Normalizers ─────────────────────────────────────────────
-function normalizeMedia(v) {
-    if (v === undefined || v === null || v === "" || v === false) return "off";
-    const s = String(v).toLowerCase().trim();
-    if (s === "false" || s === "off" || s === "0") return "off";
-    if (["all", "image", "photo", "video", "sticker"].includes(s)) return s === "photo" ? "image" : s;
-    return "off";
-}
+export default config;
