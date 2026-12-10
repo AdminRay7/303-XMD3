@@ -1,0 +1,330 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+    <meta name="theme-color" content="#0a0a0a" />
+    <title>303-XMD — The Last Key | Pairing Panel</title>
+    <link rel="icon" href="data:," />
+    <link rel="stylesheet"
+          href="https://cdnjs.cloudflare.com/ajax/libs/font-awesome/6.5.1/css/all.min.css"
+          crossorigin="anonymous" referrerpolicy="no-referrer" />
+    <style>
+        * { box-sizing: border-box; }
+
+        body {
+            background: radial-gradient(circle, #1a1200 0%, #000 100%);
+            color: #ffcc00;
+            font-family: 'Segoe UI', Tahoma, Geneva, Verdana, sans-serif;
+            display: flex;
+            justify-content: center;
+            align-items: center;
+            min-height: 100vh;
+            margin: 0;
+            padding: 20px;
+            overflow-x: hidden;
+        }
+
+        .container {
+            background: rgba(10, 8, 0, 0.92);
+            border: 2px solid #ffcc00;
+            box-shadow: 0 0 30px rgba(255, 204, 0, 0.4);
+            padding: 40px;
+            border-radius: 15px;
+            max-width: 450px;
+            width: 100%;
+            text-align: center;
+            position: relative;
+        }
+
+        h1 {
+            font-size: 28px;
+            letter-spacing: 3px;
+            text-shadow: 2px 2px 10px #ffcc00;
+            margin-bottom: 10px;
+        }
+
+        .subtitle {
+            color: #ccc;
+            font-size: 14px;
+            margin-bottom: 30px;
+        }
+
+        .hint {
+            font-size: 13px;
+            color: #aaa;
+            margin-bottom: 10px;
+        }
+
+        input {
+            width: 100%;
+            padding: 15px;
+            margin-bottom: 20px;
+            background: #111;
+            border: 1px solid #ffcc00;
+            color: #fff;
+            font-size: 18px;
+            text-align: center;
+            border-radius: 8px;
+            outline: none;
+        }
+
+        input:focus { box-shadow: 0 0 15px #ffcc00; }
+
+        button {
+            background: #ffcc00;
+            color: #000;
+            border: none;
+            padding: 15px 30px;
+            font-weight: bold;
+            font-size: 16px;
+            border-radius: 8px;
+            cursor: pointer;
+            width: 100%;
+            transition: 0.3s;
+            text-transform: uppercase;
+        }
+
+        button:hover:not(:disabled) {
+            background: #fff;
+            box-shadow: 0 0 20px #fff;
+        }
+
+        button:disabled { opacity: .55; cursor: not-allowed; }
+
+        #pair-container { margin-top: 30px; display: none; }
+
+        #code-display {
+            font-size: clamp(24px, 8vw, 40px);
+            font-weight: bold;
+            letter-spacing: clamp(2px, 2vw, 10px);
+            background: #222;
+            padding: 20px 10px;
+            border-radius: 10px;
+            color: #fff;
+            border: 1px dashed #ffcc00;
+            margin: 20px 0;
+            word-break: break-all;
+        }
+
+        .instructions {
+            text-align: left;
+            background: rgba(255, 204, 0, 0.08);
+            padding: 15px;
+            border-radius: 8px;
+            font-size: 13px;
+            color: #ddd;
+            margin-top: 20px;
+        }
+
+        .instructions b { color: #ffcc00; }
+
+        #status-container {
+            display: none;
+            margin-top: 20px;
+            padding: 15px;
+            border-radius: 8px;
+            background: #004d00;
+            color: #fff;
+            border: 1px solid #00ff00;
+            animation: pulse 2s infinite;
+        }
+
+        #error-box {
+            display: none;
+            margin-top: 20px;
+            padding: 12px;
+            border-radius: 8px;
+            background: rgba(255, 50, 50, .12);
+            color: #ff8080;
+            border: 1px solid #ff3366;
+            font-size: 14px;
+        }
+
+        @keyframes pulse {
+            0%   { box-shadow: 0 0 0px #00ff00; }
+            50%  { box-shadow: 0 0 20px #00ff00; }
+            100% { box-shadow: 0 0 0px #00ff00; }
+        }
+
+        .loading-dots:after {
+            content: '.';
+            animation: dots 1s steps(5, end) infinite;
+        }
+
+        @keyframes dots {
+            0%, 20%   { content: '.'; }
+            40%       { content: '..'; }
+            60%       { content: '...'; }
+            80%, 100% { content: ''; }
+        }
+
+        .footer {
+            font-size: 10px;
+            color: #555;
+            margin-top: 30px;
+        }
+    </style>
+</head>
+<body>
+
+    <div class="container">
+        <h1><i class="fas fa-key"></i> 303-XMD</h1>
+        <div class="subtitle">THE LAST KEY · WHATSAPP AUTOMATION</div>
+
+        <div id="input-area">
+            <p class="hint">Enter the bot's WhatsApp number with country code (no + or spaces)</p>
+            <input
+                type="tel"
+                id="phoneNum"
+                placeholder="e.g 254794376595"
+                inputmode="numeric"
+                autocomplete="tel"
+                autocapitalize="off"
+                spellcheck="false"
+                maxlength="15"
+            />
+            <button id="submitBtn">Generate Pairing Code</button>
+        </div>
+
+        <div id="pair-container">
+            <p>Your link code is ready:</p>
+            <div id="code-display">--------</div>
+
+            <div class="instructions">
+                <b>HOW TO PAIR:</b><br />
+                1. Open WhatsApp on your phone.<br />
+                2. Go to <b>Linked Devices</b>.<br />
+                3. Tap <b>Link with Phone Number</b>.<br />
+                4. Enter the 8-digit code shown above.
+            </div>
+
+            <p style="font-size: 12px; margin-top: 15px;" class="loading-dots" id="waiting">
+                Waiting for connection
+            </p>
+
+            <button id="resetBtn" style="margin-top: 15px; background: transparent; border: 1px solid #ffcc00; color: #ffcc00;">
+                Try a different number
+            </button>
+        </div>
+
+        <div id="status-container">
+            <i class="fas fa-check-circle"></i><br />
+            <b>CONNECTED SUCCESSFULLY!</b><br />
+            <span id="connected-num"></span><br />
+            <small>303-XMD is now the last key to your account.</small>
+        </div>
+
+        <div id="error-box"></div>
+
+        <p class="footer">Developed by <b>mr presenter</b> · Powered by Baileys</p>
+    </div>
+
+    <script>
+        (function () {
+            const submitBtn     = document.getElementById('submitBtn');
+            const resetBtn      = document.getElementById('resetBtn');
+            const phoneInput    = document.getElementById('phoneNum');
+            const pairContainer = document.getElementById('pair-container');
+            const inputArea     = document.getElementById('input-area');
+            const codeDisplay   = document.getElementById('code-display');
+            const statusBox     = document.getElementById('status-container');
+            const connectedNum  = document.getElementById('connected-num');
+            const errorBox      = document.getElementById('error-box');
+            const waiting       = document.getElementById('waiting');
+
+            // Read PAIR_KEY from page URL (?key=...) if you set one on the server
+            const urlKey = new URLSearchParams(location.search).get('key') || '';
+
+            let pollTimer = null;
+            let lastNum = '';
+
+            function showError(msg) {
+                errorBox.textContent = msg;
+                errorBox.style.display = 'block';
+            }
+            function clearError() {
+                errorBox.style.display = 'none';
+                errorBox.textContent = '';
+            }
+
+            function stopPolling() {
+                if (pollTimer) { clearInterval(pollTimer); pollTimer = null; }
+            }
+
+            submitBtn.onclick = async () => {
+                clearError();
+                const raw = phoneInput.value.trim();
+                const num = raw.replace(/\D/g, '');
+
+                if (num.length < 10 || num.length > 15) {
+                    showError('Enter a valid phone number (10–15 digits, country code included).');
+                    return;
+                }
+
+                lastNum = num;
+                submitBtn.innerText = 'Generating…';
+                submitBtn.disabled = true;
+
+                try {
+                    const qs = new URLSearchParams({ num });
+                    if (urlKey) qs.set('key', urlKey);
+
+                    const res  = await fetch('/api/pair?' + qs.toString());
+                    const data = await res.json();
+
+                    if (!data.code) {
+                        showError(data.error || 'Pairing failed. Try again.');
+                        submitBtn.innerText = 'Generate Pairing Code';
+                        submitBtn.disabled = false;
+                        return;
+                    }
+
+                    inputArea.style.display = 'none';
+                    pairContainer.style.display = 'block';
+                    codeDisplay.textContent = data.code;
+                    waiting.style.display = 'block';
+
+                    startPolling(num);
+                } catch (err) {
+                    showError('Could not reach the server.');
+                    submitBtn.innerText = 'Generate Pairing Code';
+                    submitBtn.disabled = false;
+                }
+            };
+
+            function startPolling(num) {
+                stopPolling();
+                pollTimer = setInterval(async () => {
+                    try {
+                        const r = await fetch('/api/status');
+                        const d = await r.json();
+                        if (d.connected) {
+                            stopPolling();
+                            waiting.style.display = 'none';
+                            pairContainer.style.display = 'none';
+                            statusBox.style.display = 'block';
+                            connectedNum.textContent = '+' + num;
+                            clearError();
+                        }
+                    } catch (_) {
+                        // ignore transient network errors
+                    }
+                }, 3000);
+            }
+
+            resetBtn.onclick = () => {
+                stopPolling();
+                pairContainer.style.display = 'none';
+                statusBox.style.display = 'none';
+                inputArea.style.display = 'block';
+                submitBtn.disabled = false;
+                submitBtn.innerText = 'Generate Pairing Code';
+                phoneInput.value = '';
+                codeDisplay.textContent = '--------';
+                clearError();
+            };
+        })();
+    </script>
+</body>
+</html>
