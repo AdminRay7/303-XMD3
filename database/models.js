@@ -17,14 +17,14 @@ const userSchema = new mongoose.Schema(
         isActive: { type: Boolean, default: true },
         mustFollowChannel: { type: Boolean, default: false },
         lastActive: { type: Date, default: Date.now },
-        lastMessageTime: { type: Number, default: 0 }, // epoch ms — matches presenter.js arithmetic
+        lastMessageTime: { type: Date }, // kept as Date — no migration needed
         messageCount: { type: Number, default: 0 },
         spamCount: { type: Number, default: 0 },
         warnings: { type: Number, default: 0 },
         joinedGroups: [{ type: String }],
         joinedAt: { type: Date, default: Date.now }
     },
-    { timestamps: true } // adds createdAt + updatedAt
+    { timestamps: true }
 );
 
 // ── Group ────────────────────────────────────────────────────
@@ -46,12 +46,12 @@ const channelSubscriberSchema = new mongoose.Schema(
         subscribedAt: { type: Date, default: Date.now },
         lastActive: { type: Date, default: Date.now },
         isActive: { type: Boolean, default: true },
-        autoFollow: { type: Boolean, default: true } // ← was missing; presenter.js sets it
+        autoFollow: { type: Boolean, default: true }
     },
     { timestamps: true }
 );
 
-// ── Safe model registration (prevents OverwriteModelError on hot reload) ─
+// ── Safe model registration ─────────────────────────────────
 module.exports = {
     User: mongoose.models.User || mongoose.model("User", userSchema),
     Group: mongoose.models.Group || mongoose.model("Group", groupSchema),
