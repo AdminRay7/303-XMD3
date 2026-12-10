@@ -4,7 +4,7 @@
     <meta charset="UTF-8" />
     <meta name="viewport" content="width=device-width, initial-scale=1.0" />
     <meta name="theme-color" content="#0a0a0a" />
-    <title>303-XMD — The Last Key | Pairing Panel</title>
+    <title>303-XMD — The Last Key | Multi-User Panel</title>
     <link rel="icon" href="data:," />
     <link rel="stylesheet"
           href="https://cdnjs.cloudflare.com/ajax/libs/font-awesome/6.5.1/css/all.min.css"
@@ -47,8 +47,21 @@
         .subtitle {
             color: #ccc;
             font-size: 14px;
-            margin-bottom: 30px;
+            margin-bottom: 20px;
         }
+
+        .status {
+            display: inline-block;
+            padding: 6px 18px;
+            border-radius: 20px;
+            font-size: 0.8em;
+            margin-bottom: 30px;
+            background: #ff880022;
+            color: #ff8800;
+            border: 1px solid #ff8800;
+            transition: all 0.3s;
+        }
+        .status.online { background: #00ff8822; color: #00ff88; border: 1px solid #00ff88; }
 
         .hint {
             font-size: 13px;
@@ -119,17 +132,6 @@
 
         .instructions b { color: #ffcc00; }
 
-        #status-container {
-            display: none;
-            margin-top: 20px;
-            padding: 15px;
-            border-radius: 8px;
-            background: #004d00;
-            color: #fff;
-            border: 1px solid #00ff00;
-            animation: pulse 2s infinite;
-        }
-
         #error-box {
             display: none;
             margin-top: 20px;
@@ -139,24 +141,6 @@
             color: #ff8080;
             border: 1px solid #ff3366;
             font-size: 14px;
-        }
-
-        @keyframes pulse {
-            0%   { box-shadow: 0 0 0px #00ff00; }
-            50%  { box-shadow: 0 0 20px #00ff00; }
-            100% { box-shadow: 0 0 0px #00ff00; }
-        }
-
-        .loading-dots:after {
-            content: '.';
-            animation: dots 1s steps(5, end) infinite;
-        }
-
-        @keyframes dots {
-            0%, 20%   { content: '.'; }
-            40%       { content: '..'; }
-            60%       { content: '...'; }
-            80%, 100% { content: ''; }
         }
 
         .footer {
@@ -170,10 +154,12 @@
 
     <div class="container">
         <h1><i class="fas fa-key"></i> 303-XMD</h1>
-        <div class="subtitle">THE LAST KEY · WHATSAPP AUTOMATION</div>
+        <div class="subtitle">THE LAST KEY · MULTI-USER PANEL</div>
+        
+        <div class="status offline" id="status">● CONNECTING...</div>
 
         <div id="input-area">
-            <p class="hint">Enter the bot's WhatsApp number with country code (no + or spaces)</p>
+            <p class="hint">Enter your WhatsApp number with country code</p>
             <input
                 type="tel"
                 id="phoneNum"
@@ -199,20 +185,9 @@
                 4. Enter the 8-digit code shown above.
             </div>
 
-            <p style="font-size: 12px; margin-top: 15px;" class="loading-dots" id="waiting">
-                Waiting for connection
-            </p>
-
             <button id="resetBtn" style="margin-top: 15px; background: transparent; border: 1px solid #ffcc00; color: #ffcc00;">
-                Try a different number
+                Pair Another Number
             </button>
-        </div>
-
-        <div id="status-container">
-            <i class="fas fa-check-circle"></i><br />
-            <b>CONNECTED SUCCESSFULLY!</b><br />
-            <span id="connected-num"></span><br />
-            <small>303-XMD is now the last key to your account.</small>
         </div>
 
         <div id="error-box"></div>
@@ -228,16 +203,10 @@
             const pairContainer = document.getElementById('pair-container');
             const inputArea     = document.getElementById('input-area');
             const codeDisplay   = document.getElementById('code-display');
-            const statusBox     = document.getElementById('status-container');
-            const connectedNum  = document.getElementById('connected-num');
             const errorBox      = document.getElementById('error-box');
-            const waiting       = document.getElementById('waiting');
+            const statusDiv     = document.getElementById('status');
 
-            // Read PAIR_KEY from page URL (?key=...) if you set one on the server
             const urlKey = new URLSearchParams(location.search).get('key') || '';
-
-            let pollTimer = null;
-            let lastNum = '';
 
             function showError(msg) {
                 errorBox.textContent = msg;
@@ -248,21 +217,16 @@
                 errorBox.textContent = '';
             }
 
-            function stopPolling() {
-                if (pollTimer) { clearInterval(pollTimer); pollTimer = null; }
-            }
-
             submitBtn.onclick = async () => {
                 clearError();
                 const raw = phoneInput.value.trim();
                 const num = raw.replace(/\D/g, '');
 
                 if (num.length < 10 || num.length > 15) {
-                    showError('Enter a valid phone number (10–15 digits, country code included).');
+                    showError('Enter a valid phone number (10–15 digits, with country code).');
                     return;
                 }
 
-                lastNum = num;
                 submitBtn.innerText = 'Generating…';
                 submitBtn.disabled = true;
 
@@ -280,12 +244,11 @@
                         return;
                     }
 
+                    // Success
                     inputArea.style.display = 'none';
                     pairContainer.style.display = 'block';
                     codeDisplay.textContent = data.code;
-                    waiting.style.display = 'block';
 
-                    startPolling(num);
                 } catch (err) {
                     showError('Could not reach the server.');
                     submitBtn.innerText = 'Generate Pairing Code';
@@ -293,30 +256,8 @@
                 }
             };
 
-            function startPolling(num) {
-                stopPolling();
-                pollTimer = setInterval(async () => {
-                    try {
-                        const r = await fetch('/api/status');
-                        const d = await r.json();
-                        if (d.connected) {
-                            stopPolling();
-                            waiting.style.display = 'none';
-                            pairContainer.style.display = 'none';
-                            statusBox.style.display = 'block';
-                            connectedNum.textContent = '+' + num;
-                            clearError();
-                        }
-                    } catch (_) {
-                        // ignore transient network errors
-                    }
-                }, 3000);
-            }
-
             resetBtn.onclick = () => {
-                stopPolling();
                 pairContainer.style.display = 'none';
-                statusBox.style.display = 'none';
                 inputArea.style.display = 'block';
                 submitBtn.disabled = false;
                 submitBtn.innerText = 'Generate Pairing Code';
@@ -324,6 +265,27 @@
                 codeDisplay.textContent = '--------';
                 clearError();
             };
+
+            // Poll status to show active bots count
+            async function checkStatus() {
+                try {
+                    const r = await fetch('/api/status');
+                    const d = await r.json();
+                    if (d.activeCount > 0) {
+                        statusDiv.className = 'status online';
+                        statusDiv.innerHTML = `● ONLINE (${d.activeCount} Active Bots)`;
+                    } else {
+                        statusDiv.className = 'status offline';
+                        statusDiv.innerHTML = '● OFFLINE - Waiting for connections';
+                    }
+                } catch (_) {
+                    statusDiv.className = 'status offline';
+                    statusDiv.innerHTML = '● OFFLINE - Server unreachable';
+                }
+            }
+
+            setInterval(checkStatus, 3000);
+            checkStatus();
         })();
     </script>
 </body>
