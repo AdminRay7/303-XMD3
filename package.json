@@ -1,44 +1,23 @@
 {
   "name": "303-xmd",
-  "version": "2.0.0",
+  "version": "2.1.0",
   "description": "303-XMD — THE LAST KEY | Multi-device WhatsApp bot",
   "main": "index.js",
   "private": true,
-  "type": "commonjs",
-  "author": "mr presenter <ryanobanga243@gmail.com>",
-  "license": "MIT",
-  "homepage": "https://whatsapp.com/channel/0029VbDUltrC6Zve91V0GW1u",
-  "repository": {
-    "type": "git",
-    "url": "https://github.com/your-username/303-xmd.git"
-  },
-  "bugs": {
-    "url": "https://github.com/your-username/303-xmd/issues",
-    "email": "ryanobanga243@gmail.com"
-  },
-  "keywords": [
-    "whatsapp",
-    "baileys",
-    "bot",
-    "303-xmd",
-    "the-last-key"
-  ],
+  "type": "module",
   "engines": {
     "node": ">=20.0.0"
   },
   "scripts": {
     "start": "node index.js",
-    "dev": "node --watch index.js",
-    "reset-session": "rm -rf session-303xmd"
+    "dev": "node --watch index.js"
   },
   "dependencies": {
-    "@whiskeysockets/baileys": "6.7.18",
+    "@whiskeysockets/baileys": "^7.1.1",
     "axios": "^1.7.0",
     "dotenv": "^16.4.5",
     "express": "^4.19.0",
-    "fs-extra": "^11.2.0",
     "mongoose": "^8.6.0",
-    "node-cron": "^3.0.3",
     "pino": "^9.3.0"
   }
 }
