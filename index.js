@@ -1,249 +1,155 @@
-// index.js — 303-XMD · THE LAST KEY
-// VPS-ready: loads .env automatically
-require("dotenv").config(); 
-
+// index.js — 303-XMD · MULTI-USER ENGINE
+require("dotenv").config();
 const {
     default: makeWASocket,
-    useMultiFileAuthState,
     DisconnectReason,
     Browsers,
     makeCacheableSignalKeyStore,
-    fetchLatestBaileysVersion
+    fetchLatestBaileysVersion,
+    initAuthCreds,
+    BufferJSON
 } = require("@whiskeysockets/baileys");
 const pino = require("pino");
 const express = require("express");
 const mongoose = require("mongoose");
 const path = require("path");
-const fs = require("fs-extra");
 const { fancy } = require("./lib/font");
 const config = require("./config");
 
 const app = express();
 const PORT = process.env.PORT || 3000;
 
-// ── Database models ──────────────────────────────────────────
-const { User } = require("./database/models");
+// ── Database Models ─────────────────────────────────────────
+const { User, Session } = require("./database/models");
 
-// ── MongoDB connection (hard guard) ─────────────────────────
-const MONGODB_URI =
-    config.mongodbUri ||
-    config.mongodb ||
-    process.env.MONGODB_URI;
-
+// ── MongoDB Connection ──────────────────────────────────────
+const MONGODB_URI = config.mongodbUri || config.mongodb || process.env.MONGODB_URI;
 if (!MONGODB_URI) {
     console.error(fancy("❌ MONGODB_URI is not set. Bot cannot start."));
-    console.error(fancy("👉 Create a .env file in the project root and add MONGODB_URI=..."));
     process.exit(1);
 }
 
 console.log(fancy("🔄 Connecting to MongoDB Atlas…"));
-mongoose
-    .connect(MONGODB_URI, {
-        serverSelectionTimeoutMS: 30000,
-        connectTimeoutMS: 30000
-    })
-    .then(() => console.log(fancy("✅ Database connected — 303-XMD is eternal.")))
-    .catch(err => {
-        console.error("❌ DB Connection Error:", err.message);
-    });
+mongoose.connect(MONGODB_URI, { serverSelectionTimeoutMS: 30000 })
+    .then(() => console.log(fancy("✅ MongoDB Connected. Multi-user engine ready.")))
+    .catch(err => console.error("❌ DB Connection Error:", err.message));
 
-// ── Process safety nets ─────────────────────────────────────
-process.on("unhandledRejection", err =>
-    console.error(fancy("⚠️ Unhandled rejection:"), err)
-);
-process.on("uncaughtException", err =>
-    console.error(fancy("⚠️ Uncaught exception:"), err)
-);
+// ── Process Safety Nets ─────────────────────────────────────
+process.on("unhandledRejection", err => console.error(fancy("⚠️ Unhandled Rejection:"), err));
+process.on("uncaughtException", err => console.error(fancy("⚠️ Uncaught Exception:"), err));
 
-// ── Bot state ───────────────────────────────────────────────
-let connectionOpen = false;
+// ── Active Bots Store ───────────────────────────────────────
+const activeBots = new Map(); // Map<number, socket>
 
-// ── Serve dashboard ─────────────────────────────────────────
-app.use(express.static(path.join(__dirname, "public")));
+// ── Custom Auth State using MongoDB ─────────────────────────
+// This replaces useMultiFileAuthState so Render doesn't lose sessions
+async function useMongoDBAuthState(number) {
+    const writeData = async (data, key) => {
+        const value = JSON.parse(JSON.stringify(data, BufferJSON.replacer));
+        await Session.updateOne({ number }, { $set: { [`creds.${key}`]: value, updatedAt: new Date() } });
+    };
+    const readData = async (key) => {
+        const doc = await Session.findOne({ number });
+        return doc && doc.creds && doc.creds[key] ? JSON.parse(JSON.stringify(doc.creds[key]), BufferJSON.reviver) : null;
+    };
+    const removeData = async (key) => {
+        await Session.updateOne({ number }, { $unset: { [`creds.${key}`]: 1 } });
+    };
 
-app.get("/", (_, res) => {
-    const file = path.join(__dirname, "public", "index.html");
-    if (fs.existsSync(file)) return res.sendFile(file);
-    res.send(`<h1>303-XMD — The Last Key</h1><p>public/index.html missing.</p>`);
-});
-
-// ── API: status ─────────────────────────────────────────────
-app.get("/api/status", (_, res) => {
-    res.json({
-        connected: connectionOpen,
-        socket: !!global.conn,
-        uptime: process.uptime(),
-        bot: config.botName,
-        version: config.version
-    });
-});
-
-// ── API: pair ───────────────────────────────────────────────
-app.get("/api/pair", async (req, res) => {
-    const PAIR_KEY = process.env.PAIR_KEY;
-    if (PAIR_KEY && req.query.key !== PAIR_KEY) {
-        return res.json({ error: "Unauthorized." });
-    }
-
-    const num = req.query.num;
-    if (!num) return res.json({ error: "Please provide a phone number!" });
-
-    const cleanNumber = String(num).replace(/[^0-9]/g, "");
-    if (cleanNumber.length < 10 || cleanNumber.length > 15) {
-        return res.json({ error: "Invalid phone number! Must be 10–15 digits." });
-    }
-
-    if (!global.conn) {
-        return res.json({ error: "Bot is starting. Wait 15 seconds and refresh." });
-    }
-    if (!connectionOpen) {
-        return res.json({ error: "Socket not open yet. Wait a few seconds, then try again." });
-    }
-
-    try {
-        console.log(fancy(`📱 Pairing code requested for ${cleanNumber}`));
-        const code = await global.conn.requestPairingCode(cleanNumber);
-        if (!code) return res.json({ error: "Failed to get code. Try again." });
-
-        const formatted = code.match(/.{1,4}/g)?.join("-") || code;
-        console.log(fancy(`✅ Pairing code for ${cleanNumber}: ${formatted}`));
-
-        if (mongoose.connection.readyState === 1) {
-            User.findOneAndUpdate(
-                { jid: cleanNumber + "@s.whatsapp.net" },
-                {
-                    jid: cleanNumber + "@s.whatsapp.net",
-                    name: config.ownerName || "mr presenter",
-                    linkedAt: new Date(),
-                    isActive: true
-                },
-                { upsert: true }
-            ).catch(e => console.log("DB save skipped:", e.message));
-        }
-
-        return res.json({ success: true, code: formatted });
-    } catch (err) {
-        console.error("Pairing error:", err.message);
-        if (/already exists/i.test(err.message))
-            return res.json({ error: "Device already connected. Check WhatsApp linked devices." });
-        if (/timeout/i.test(err.message))
-            return res.json({ error: "Connection timeout. Wait and retry." });
-        return res.json({ error: "Pairing failed: " + err.message });
-    }
-});
-
-// ── API: stats ──────────────────────────────────────────────
-app.get("/api/stats", async (_, res) => {
-    try {
-        let userCount = 0;
-        if (mongoose.connection.readyState === 1) userCount = await User.countDocuments();
-        res.json({
-            users: userCount,
-            uptime: process.uptime(),
-            connected: connectionOpen,
-            bot: config.botName,
-            version: config.version
+    let doc = await Session.findOne({ number });
+    if (!doc) {
+        doc = await Session.create({
+            number,
+            creds: { creds: JSON.parse(JSON.stringify(initAuthCreds(), BufferJSON.replacer)), keys: {} },
         });
-    } catch (error) {
-        res.json({ error: error.message });
     }
-});
 
-app.get("/dashboard", (_, res) => res.redirect("/"));
+    return {
+        state: {
+            creds: await readData("creds") || initAuthCreds(),
+            keys: {
+                get: async (type, ids) => {
+                    const data = {};
+                    const currentDoc = await Session.findOne({ number });
+                    const keys = currentDoc?.creds?.keys?.[type] || {};
+                    for (const id of ids) {
+                        data[id] = keys[id] ? JSON.parse(JSON.stringify(keys[id]), BufferJSON.reviver) : null;
+                    }
+                    return data;
+                },
+                set: async (data) => {
+                    const currentDoc = await Session.findOne({ number });
+                    const keys = currentDoc?.creds?.keys || {};
+                    for (const category in data) {
+                        keys[category] = keys[category] || {};
+                        for (const id in data[category]) {
+                            keys[category][id] = JSON.parse(JSON.stringify(data[category][id], BufferJSON.replacer));
+                        }
+                    }
+                    await Session.updateOne({ number }, { $set: { "creds.keys": keys, updatedAt: new Date() } });
+                }
+            }
+        },
+        saveCreds: async () => {
+            const creds = await readData("creds");
+            await writeData(creds, "creds");
+        }
+    };
+}
 
-// ── Bot bootstrap ───────────────────────────────────────────
-let reconnectAttempt = 0;
+// ── Bot Bootstrap (Per User) ────────────────────────────────
+async function startUserBot(number, isNew = false) {
+    if (activeBots.has(number)) return { conn: activeBots.get(number) };
 
-async function startBot() {
-    if (global.conn) {
-        try { await global.conn.ws.close(); } catch {}
-        global.conn = null;
-    }
-    connectionOpen = false;
-
-    const sessionName = config.sessionName || "session-303xmd";
-    await fs.ensureDir(sessionName);
-
-    const { state, saveCreds } = await useMultiFileAuthState(sessionName);
+    console.log(fancy(`🔄 Starting socket for ${number}...`));
+    const { state, saveCreds } = await useMongoDBAuthState(number);
     const { version } = await fetchLatestBaileysVersion();
 
     const conn = makeWASocket({
         version,
-        auth: {
-            creds: state.creds,
-            keys: makeCacheableSignalKeyStore(state.keys, pino({ level: "silent" }))
-        },
+        auth: { creds: state.creds, keys: makeCacheableSignalKeyStore(state.keys, pino({ level: "silent" })) },
         logger: pino({ level: "silent" }),
         browser: Browsers.ubuntu("303-XMD"),
         syncFullHistory: false,
-        generateHighQualityLinkPreview: false,
-        markOnlineOnConnect: config.autoOnline !== false,
-        socketConfig: {
-            connectTimeoutMs: 60000,
-            defaultQueryTimeoutMs: 60000
-        }
+        generateHighQualityLinkPreview: false
     });
 
-    global.conn = conn;
-
-    // ── Connection lifecycle ────────────────────────────────
-    conn.ev.on("connection.update", async update => {
-        const { connection, lastDisconnect } = update;
-
-        if (connection === "open") {
-            connectionOpen = true;
-            reconnectAttempt = 0;
-            console.log(fancy(`✅ ${config.botName} is online — THE LAST KEY.`));
-
-            try {
-                const ownerJid =
-                    String(config.ownerNumber).split(",")[0].replace(/\D/g, "") +
-                    "@s.whatsapp.net";
-                const welcome =
-                    `╭─── • 🔑 • ───╮\n   ${fancy(config.botName)} ᴠ${config.version}\n╰─── • 🔑 • ───╯\n\n` +
-                    `✅ Bot is online!\n\n${fancy(config.footer || "303-XMD — THE LAST KEY")}`;
-                await conn.sendMessage(ownerJid, { text: welcome });
-            } catch (e) {
-                console.error("Welcome msg error:", e.message);
-            }
-        }
-
-        if (connection === "close") {
-            connectionOpen = false;
-            const code = lastDisconnect?.error?.output?.statusCode;
-            const loggedOut = code === DisconnectReason.loggedOut;
-
-            if (loggedOut) {
-                console.log(fancy("❌ Logged out. Delete the session folder and restart."));
-                global.conn = null;
-                return;
-            }
-
-            reconnectAttempt++;
-            const delay = Math.min(5000 * reconnectAttempt, 60000);
-            console.log(fancy(`🔄 Reconnecting in ${delay / 1000}s (attempt ${reconnectAttempt})…`));
-            setTimeout(startBot, delay);
-        }
-    });
-
+    activeBots.set(number, conn);
     conn.ev.on("creds.update", saveCreds);
 
-    // ── Message pipeline ────────────────────────────────────
-    conn.ev.on("messages.upsert", async m => {
+    conn.ev.on("connection.update", async (update) => {
+        const { connection, lastDisconnect } = update;
+        if (connection === "open") {
+            console.log(fancy(`✅ ${number} is online!`));
+            await User.findOneAndUpdate({ jid: `${number}@s.whatsapp.net` }, { isActive: true }, { upsert: true });
+        }
+        if (connection === "close") {
+            const shouldReconnect = lastDisconnect?.error?.output?.statusCode !== DisconnectReason.loggedOut;
+            activeBots.delete(number);
+            if (shouldReconnect) {
+                console.log(fancy(`🔄 Reconnecting ${number} in 5s...`));
+                setTimeout(() => startUserBot(number), 5000);
+            } else {
+                console.log(fancy(`❌ ${number} logged out. Deleting session.`));
+                await Session.deleteOne({ number });
+                await User.findOneAndUpdate({ jid: `${number}@s.whatsapp.net` }, { isActive: false });
+            }
+        }
+    });
+
+    // Bind presenter.js to THIS specific connection
+    conn.ev.on("messages.upsert", async (m) => {
         if (m.type !== "notify") return;
         const msg = m.messages?.[0];
         if (!msg?.message) return;
-
+        
+        // Handle channel auto-react
         if (config.newsletterJid && msg.key.remoteJid === config.newsletterJid) {
             if (config.autoReactChannel !== false) {
                 try {
-                    const emojis = Array.isArray(config.channelEmojis) && config.channelEmojis.length
-                        ? config.channelEmojis
-                        : ["🔑", "🔥", "⭐", "✨", "💯", "🚀", "👑"];
+                    const emojis = config.channelEmojis || ["🔑", "🔥", "⭐", "✨", "💯", "🚀", "👑"];
                     const r = emojis[Math.floor(Math.random() * emojis.length)];
-                    await conn.sendMessage(config.newsletterJid, {
-                        react: { text: r, key: msg.key }
-                    });
+                    await conn.sendMessage(config.newsletterJid, { react: { text: r, key: msg.key } });
                 } catch {}
             }
             return;
@@ -256,37 +162,96 @@ async function startBot() {
         }
     });
 
-    // ── Anti-call ───────────────────────────────────────────
-    conn.ev.on("call", async calls => {
+    // Anti-call
+    conn.ev.on("call", async (calls) => {
         if (!config.anticall) return;
         for (const call of calls) {
-            if (call.status !== "offer") continue;
-            try {
-                await conn.rejectCall(call.id, call.from);
-                if (!call.isGroup) {
-                    await conn.sendMessage(call.from, {
-                        text: fancy("🔑 Calls are not allowed on 303-XMD. Text only.")
-                    });
-                }
-            } catch (e) {
-                console.error("Anticall error:", e.message);
+            if (call.status === "offer") {
+                try {
+                    await conn.rejectCall(call.id, call.from);
+                    if (!call.isGroup) {
+                        await conn.sendMessage(call.from, { text: fancy("🔑 Calls are not allowed on 303-XMD. Text only.") });
+                    }
+                } catch {}
             }
         }
     });
 
-    return conn;
+    if (isNew) {
+        const code = await conn.requestPairingCode(number);
+        return { conn, code: code.match(/.{1,4}/g)?.join("-") || code };
+    }
+    return { conn };
 }
 
-// ── Launch ──────────────────────────────────────────────────
-console.log(fancy(`🚀 Starting ${config.botName} — THE LAST KEY…`));
-startBot().catch(err => {
-    console.error("❌ Bot start failed:", err);
-    reconnectAttempt++;
-    setTimeout(startBot, Math.min(5000 * reconnectAttempt, 60000));
+// ── Load all existing sessions on startup ───────────────────
+async function loadAllSessions() {
+    try {
+        const sessions = await Session.find({});
+        console.log(fancy(`📂 Found ${sessions.length} saved sessions. Booting them up...`));
+        for (const s of sessions) {
+            startUserBot(s.number).catch(e => console.error(`Failed to start ${s.number}:`, e.message));
+        }
+    } catch (err) {
+        console.error("Failed to load sessions:", err.message);
+    }
+}
+setTimeout(loadAllSessions, 3000); // Wait for DB connection
+
+// ── Web Dashboard & APIs ────────────────────────────────────
+app.use(express.static(path.join(__dirname, "public")));
+app.get("/", (_, res) => res.sendFile(path.join(__dirname, "public", "index.html")));
+
+app.get("/api/status", (_, res) => {
+    const activeNumbers = Array.from(activeBots.keys());
+    res.json({ 
+        connected: activeNumbers.length > 0, 
+        activeCount: activeNumbers.length, 
+        activeNumbers,
+        uptime: process.uptime()
+    });
 });
 
+app.get("/api/pair", async (req, res) => {
+    const PAIR_KEY = process.env.PAIR_KEY;
+    if (PAIR_KEY && req.query.key !== PAIR_KEY) {
+        return res.json({ error: "Unauthorized." });
+    }
+
+    const num = req.query.num;
+    if (!num) return res.json({ error: "Provide a phone number." });
+    
+    const cleanNumber = String(num).replace(/[^0-9]/g, "");
+    if (cleanNumber.length < 10 || cleanNumber.length > 15) {
+        return res.json({ error: "Invalid phone number. Must be 10–15 digits." });
+    }
+
+    if (activeBots.has(cleanNumber)) {
+        return res.json({ error: "This number is already connected and running." });
+    }
+
+    // Safety: Limit active bots to prevent Render OOM crash (Max 5 for free tier)
+    if (activeBots.size >= 5) {
+        return res.json({ error: "Server is at maximum capacity (5 bots). Wait for someone to disconnect or upgrade VPS." });
+    }
+
+    try {
+        console.log(fancy(`📱 Requesting pairing code for ${cleanNumber}...`));
+        const { code } = await startUserBot(cleanNumber, true);
+        
+        if (!code) {
+            return res.json({ error: "Failed to generate code. Try again." });
+        }
+
+        console.log(fancy(`✅ Code for ${cleanNumber}: ${code}`));
+        return res.json({ success: true, code });
+    } catch (err) {
+        console.error("Pairing error:", err.message);
+        return res.json({ error: "Pairing failed: " + err.message });
+    }
+});
+
+// Start Express Server
 app.listen(PORT, () => {
-    console.log(fancy(`🌐 Dashboard: http://localhost:${PORT}`));
+    console.log(fancy(`🌐 Multi-User Dashboard: http://localhost:${PORT}`));
 });
-
-module.exports = { startBot, startInsidious: startBot };
