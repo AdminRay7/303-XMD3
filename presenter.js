@@ -1,4 +1,7 @@
 // presenter.js — 303-XMD · THE LAST KEY
+// Owner: mr presenter · +254 794 376 595
+// Commands are read FLAT from ./commands/*.js — no subfolders.
+
 const fs = require("fs-extra");
 const path = require("path");
 const axios = require("axios");
@@ -49,7 +52,8 @@ module.exports = async (conn, m) => {
             const text = buttonMsg?.selectedDisplayText || "";
             console.log(fancy(`[BUTTON] ${sender} pressed: ${buttonId}`));
 
-            const menuPath = path.join(__dirname, "commands", "main", "menu.js");
+            // FLAT path — commands/menu.js
+            const menuPath = path.join(__dirname, "commands", "menu.js");
             if (fs.existsSync(menuPath)) {
                 try {
                     delete require.cache[require.resolve(menuPath)];
@@ -148,7 +152,7 @@ module.exports = async (conn, m) => {
             } catch (e) { console.error("Channel sub error:", e.message); }
         }
 
-        // ── Anti-bug (safer ratio check) ────────────────────
+        // ── Anti-bug (safe ratio check) ─────────────────────
         if (config.antibug && body) {
             const invisible = (body.match(/[\u200B-\u200F\u202A-\u202E\u2066-\u2069]/g) || []).length;
             if (invisible > 0 && invisible >= body.length * 0.4) {
@@ -282,7 +286,7 @@ module.exports = async (conn, m) => {
             }
         }
 
-        // ── Commands ────────────────────────────────────────
+        // ── Commands (FLAT lookup — commands/*.js only) ─────
         if (isCmd) {
             if (config.autoTyping) {
                 try { await conn.sendPresenceUpdate("composing", from); } catch {}
@@ -291,39 +295,21 @@ module.exports = async (conn, m) => {
             const cmdRoot = path.join(__dirname, "commands");
             if (!fs.existsSync(cmdRoot)) return;
 
-            let commandFound = false;
             let commandModule = null;
+            const cmdFile = path.join(cmdRoot, `${command}.js`);
 
-            const findCommand = dir => {
-                if (commandFound) return;
-                let items;
-                try { items = fs.readdirSync(dir); } catch { return; }
-
-                for (const item of items) {
-                    if (commandFound) return;
-                    const itemPath = path.join(dir, item);
-                    let stat;
-                    try { stat = fs.statSync(itemPath); } catch { continue; }
-
-                    if (stat.isDirectory()) {
-                        if (item.startsWith(".") || item === "node_modules") continue;
-                        findCommand(itemPath);
-                        if (commandFound) return;
-                    } else if (item === `${command}.js`) {
-                        commandFound = true;
-                        try {
-                            delete require.cache[require.resolve(itemPath)];
-                            commandModule = require(itemPath);
-                        } catch (e) {
-                            console.error(`Failed to load ${itemPath}:`, e.message);
-                            commandFound = false;
-                        }
-                        return;
+            if (fs.existsSync(cmdFile)) {
+                try {
+                    const stat = fs.statSync(cmdFile);
+                    if (stat.isFile()) {
+                        delete require.cache[require.resolve(cmdFile)];
+                        commandModule = require(cmdFile);
                     }
+                } catch (e) {
+                    console.error(`Failed to load ${cmdFile}:`, e.message);
+                    commandModule = null;
                 }
-            };
-
-            findCommand(cmdRoot);
+            }
 
             if (commandModule && typeof commandModule.execute === "function") {
                 const timeout = new Promise((_, rej) =>
