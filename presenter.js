@@ -1,13 +1,16 @@
-// presenter.js — 303-XMD · THE LAST KEY
+// presenter.js — 303-XMD · THE LAST KEY (ESM)
 // Owner: mr presenter · +254 794 376 595
 // Commands are read FLAT from ./commands/*.js — no subfolders.
 
-const fs = require("fs-extra");
-const path = require("path");
-const axios = require("axios");
-const config = require("./config");
-const { fancy } = require("./lib/font");
-const { User, ChannelSubscriber } = require("./database/models");
+import fs from "fs-extra";
+import path from "path";
+import axios from "axios";
+import { fileURLToPath } from "url";
+import config from "./config.js";
+import { fancy } from "./lib/font.js";
+import { User, ChannelSubscriber } from "./database/models.js";
+
+const __dirname = path.dirname(fileURLToPath(import.meta.url));
 
 // ── Per-user AI cooldown ────────────────────────────────────
 const aiCooldown = new Map();
@@ -34,13 +37,28 @@ function getBody(msg) {
     return "";
 }
 
-module.exports = async (conn, m) => {
+// ESM-safe dynamic loader for commands
+async function loadCommand(filePath) {
+    if (!fs.existsSync(filePath)) return null;
+    try {
+        // Cache-bust using a query string so hot-reload works in ESM
+        const mod = await import(`${filePath}?v=${Date.now()}`);
+        return mod.default || mod;
+    } catch (e) {
+        console.error(`Failed to load ${filePath}:`, e.message);
+        return null;
+    }
+}
+
+export default async function presenter(conn, m) {
     try {
         if (!m?.messages?.[0]) return;
         const msg = m.messages[0];
-        if (!msg.message) return;
+        if (!msg?.message) return;
 
-        const from = msg.key.remoteJid;
+        const from = msg.key?.remoteJid;
+        if (!from) return; // guard against synthetic messages
+
         const type = Object.keys(msg.message)[0];
         const sender = msg.key.participant || msg.key.remoteJid;
         const pushname = msg.pushName || "Unknown Soul";
@@ -52,22 +70,18 @@ module.exports = async (conn, m) => {
             const text = buttonMsg?.selectedDisplayText || "";
             console.log(fancy(`[BUTTON] ${sender} pressed: ${buttonId}`));
 
-            // FLAT path — commands/menu.js
             const menuPath = path.join(__dirname, "commands", "menu.js");
-            if (fs.existsSync(menuPath)) {
+            const menuModule = await loadCommand(menuPath);
+            if (menuModule?.handleButton) {
                 try {
-                    delete require.cache[require.resolve(menuPath)];
-                    const menuModule = require(menuPath);
-                    if (menuModule.handleButton) {
-                        await menuModule.handleButton(conn, msg, buttonId, { from, sender });
-                    } else {
-                        await conn.sendMessage(from, {
-                            text: fancy(`🔘 You pressed: ${text}\n\nType .menu to see full menu.`)
-                        });
-                    }
+                    await menuModule.handleButton(conn, msg, buttonId, { from, sender });
                 } catch (e) {
                     console.error("Button handler error:", e.message);
                 }
+            } else {
+                await conn.sendMessage(from, {
+                    text: fancy(`🔘 You pressed: ${text}\n\nType .menu to see full menu.`)
+                });
             }
             return;
         }
@@ -76,11 +90,11 @@ module.exports = async (conn, m) => {
         const isGroup = from.endsWith("@g.us");
         const isOwner = isOwnerNumber(sender) || !!msg.key.fromMe;
         const prefix = config.prefix || ".";
-        const isCmd = body && body.startsWith(prefix);
+        const isCmd = !!body && body.startsWith(prefix);
         const command = isCmd
             ? body.slice(prefix.length).trim().split(/\s+/)[0].toLowerCase()
             : "";
-        const args = body ? body.trim().split(/\s+/).slice(1) : [];
+        const args = isCmd ? body.trim().split(/\s+/).slice(1) : [];
 
         // Skip our own newsletter channel
         if (config.newsletterJid && from === config.newsletterJid) return;
@@ -100,25 +114,18 @@ module.exports = async (conn, m) => {
             } catch (e) { console.error("Auto react error:", e.message); }
         }
 
-        // ── Ensure user record (for spam + save) ────────────
-        let user = null;
+        // ── Ensure user record (atomic, no race) ────────────
         if (!isGroup && !isOwner) {
             try {
-                user = await User.findOne({ jid: sender });
-                if (!user) {
-                    user = new User({
-                        jid: sender,
-                        name: pushname,
-                        lastActive: new Date(),
-                        messageCount: 1,
-                        spamCount: 0
-                    });
-                    await user.save();
-                } else {
-                    user.messageCount = (user.messageCount || 0) + 1;
-                    user.lastActive = new Date();
-                    await user.save();
-                }
+                await User.updateOne(
+                    { jid: sender },
+                    {
+                        $set: { name: pushname, lastActive: new Date() },
+                        $inc: { messageCount: 1 },
+                        $setOnInsert: { spamCount: 0 }
+                    },
+                    { upsert: true }
+                );
                 if (config.autoSave) console.log(fancy(`[SAVE] ${pushname} (${sender})`));
             } catch (e) { console.error("Auto save error:", e.message); }
         }
@@ -129,8 +136,8 @@ module.exports = async (conn, m) => {
         // ── Channel subscription (non-blocking notice) ──────
         if (!isOwner && !isGroup && config.channelLink && config.autoSubscribeChannel !== false) {
             try {
-                let sub = await ChannelSubscriber.findOne({ jid: sender, isActive: true });
-                if (!sub) {
+                const existing = await ChannelSubscriber.findOne({ jid: sender, isActive: true });
+                if (!existing) {
                     await ChannelSubscriber.create({
                         jid: sender,
                         name: pushname,
@@ -146,13 +153,13 @@ module.exports = async (conn, m) => {
                     });
                     console.log(fancy(`✅ Auto-subscribed ${sender}`));
                 } else {
-                    sub.lastActive = new Date();
-                    await sub.save();
+                    existing.lastActive = new Date();
+                    await existing.save();
                 }
             } catch (e) { console.error("Channel sub error:", e.message); }
         }
 
-        // ── Anti-bug (safe ratio check) ─────────────────────
+        // ── Anti-bug ────────────────────────────────────────
         if (config.antibug && body) {
             const invisible = (body.match(/[\u200B-\u200F\u202A-\u202E\u2066-\u2069]/g) || []).length;
             if (invisible > 0 && invisible >= body.length * 0.4) {
@@ -167,23 +174,27 @@ module.exports = async (conn, m) => {
             }
         }
 
-        // ── Anti-spam (DMs only) ────────────────────────────
-        if (config.antispam && !isOwner && !isGroup && user) {
+        // ── Anti-spam (atomic, no VersionError) ─────────────
+        if (config.antispam && !isOwner && !isGroup) {
             try {
                 const now = Date.now();
-                const last = user.lastMessageTime ? new Date(user.lastMessageTime).getTime() : 0;
+                const doc = await User.findOne({ jid: sender }, { spamCount: 1, lastMessageTime: 1 }).lean();
+                const last = doc?.lastMessageTime ? new Date(doc.lastMessageTime).getTime() : 0;
                 const diff = now - last;
+                const nextSpam = diff < 60000 ? (doc?.spamCount || 0) + 1 : 0;
 
-                user.spamCount = diff < 60000 ? (user.spamCount || 0) + 1 : 0;
-                user.lastMessageTime = new Date(now);
-
-                if (user.spamCount >= 5) {
-                    user.spamCount = 0;
-                    await user.save();
+                if (nextSpam >= 5) {
+                    await User.updateOne(
+                        { jid: sender },
+                        { $set: { spamCount: 0, lastMessageTime: new Date(now) } }
+                    );
                     try { await conn.updateBlockStatus(sender, "block"); }
                     catch (e) { console.error("Spam-block error:", e.message); }
                 } else {
-                    await user.save();
+                    await User.updateOne(
+                        { jid: sender },
+                        { $set: { spamCount: nextSpam, lastMessageTime: new Date(now) } }
+                    );
                 }
             } catch (e) { console.error("Antispam error:", e.message); }
         }
@@ -244,7 +255,9 @@ module.exports = async (conn, m) => {
                 const mediaTypes = {
                     imageMessage: "image",
                     videoMessage: "video",
-                    stickerMessage: "sticker"
+                    stickerMessage: "sticker",
+                    documentMessage: "document",
+                    audioMessage: "audio"
                 };
                 if (mediaTypes[type] &&
                     (config.antimedia === "all" || config.antimedia === mediaTypes[type])) {
@@ -260,7 +273,7 @@ module.exports = async (conn, m) => {
             }
         }
 
-        // ── AI chatbot (DMs only, cooldown, toggleable) ─────
+        // ── AI chatbot (DMs only) ───────────────────────────
         if (
             config.aiEnabled !== false &&
             !isCmd && !msg.key.fromMe && !isGroup &&
@@ -286,7 +299,7 @@ module.exports = async (conn, m) => {
             }
         }
 
-        // ── Commands (FLAT lookup — commands/*.js only) ─────
+        // ── Commands (FLAT lookup — commands/*.js) ──────────
         if (isCmd) {
             if (config.autoTyping) {
                 try { await conn.sendPresenceUpdate("composing", from); } catch {}
@@ -295,21 +308,8 @@ module.exports = async (conn, m) => {
             const cmdRoot = path.join(__dirname, "commands");
             if (!fs.existsSync(cmdRoot)) return;
 
-            let commandModule = null;
             const cmdFile = path.join(cmdRoot, `${command}.js`);
-
-            if (fs.existsSync(cmdFile)) {
-                try {
-                    const stat = fs.statSync(cmdFile);
-                    if (stat.isFile()) {
-                        delete require.cache[require.resolve(cmdFile)];
-                        commandModule = require(cmdFile);
-                    }
-                } catch (e) {
-                    console.error(`Failed to load ${cmdFile}:`, e.message);
-                    commandModule = null;
-                }
-            }
+            const commandModule = await loadCommand(cmdFile);
 
             if (commandModule && typeof commandModule.execute === "function") {
                 const timeout = new Promise((_, rej) =>
@@ -318,15 +318,19 @@ module.exports = async (conn, m) => {
                 try {
                     await Promise.race([
                         commandModule.execute(conn, msg, args, {
-                            from, sender, fancy, isOwner, pushname, config, conn, msg: m
+                            from, sender, fancy, isOwner, pushname, config, conn,
+                            msg: m   // upsert event, kept for backwards compat
                         }),
                         timeout
                     ]);
                 } catch (err) {
                     console.error("Command runtime error:", err.message);
-                    await conn.sendMessage(from, { text: fancy(`❌ Error: ${err.message}`) });
+                    try {
+                        await conn.sendMessage(from, { text: fancy(`❌ Error: ${err.message}`) });
+                    } catch {}
                 }
-            } else if (command !== "menu") {
+            } else {
+                // Always report unknown commands — including missing "menu"
                 await conn.sendMessage(from, {
                     text: fancy(
                         `❌ Command "${command}" not found.\n\n📋 Type ${prefix}menu for available commands.`
@@ -337,4 +341,4 @@ module.exports = async (conn, m) => {
     } catch (err) {
         console.error("Handler error:", err);
     }
-};
+}
