@@ -1,31 +1,28 @@
-// index.js — 303-XMD · MULTI-USER ENGINE (FIXED)
-require("dotenv").config();
-const {
-    default: makeWASocket,
+// index.js — 303-XMD · MULTI-USER ENGINE (ESM / Baileys 7.x)
+import "dotenv/config";
+import makeWASocket, {
     DisconnectReason,
     Browsers,
     makeCacheableSignalKeyStore,
-    fetchLatestBaileysVersion,
+    fetchLatestWaWebVersion,
     initAuthCreds,
     BufferJSON
-} = require("@whiskeysockets/baileys");
-const pino = require("pino");
-const express = require("express");
-const mongoose = require("mongoose");
-const path = require("path");
-const { fancy } = require("./lib/font");
-const config = require("./config");
+} from "@whiskeysockets/baileys";
+import pino from "pino";
+import express from "express";
+import mongoose from "mongoose";
+import path from "path";
+import { fileURLToPath } from "url";
+import { fancy } from "./lib/font.js";
+import config from "./config.js";
+import { User, Session } from "./database/models.js";
+import presenter from "./presenter.js";
 
+const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const app = express();
 const PORT = process.env.PORT || 3000;
 const PAIR_KEY = process.env.PAIR_KEY;
 const MAX_BOTS = Number(process.env.MAX_BOTS) || 5;
-
-// Presenter cached once — never re-require per message
-const presenter = require("./presenter");
-
-// ── Database Models ─────────────────────────────────────────
-const { User, Session } = require("./database/models");
 
 // ── MongoDB Connection ──────────────────────────────────────
 const MONGODB_URI = config.mongodbUri || config.mongodb || process.env.MONGODB_URI;
@@ -33,8 +30,6 @@ if (!MONGODB_URI) {
     console.error(fancy("❌ MONGODB_URI is not set. Bot cannot start."));
     process.exit(1);
 }
-
-// Fail closed if PAIR_KEY missing — protects the pairing endpoint
 if (!PAIR_KEY) {
     console.error(fancy("❌ PAIR_KEY is not set. Pairing endpoint would be public. Refusing to start."));
     process.exit(1);
@@ -51,43 +46,39 @@ process.on("uncaughtException", err => console.error(fancy("⚠️ Uncaught Exce
 
 // ── Active Bots Store ───────────────────────────────────────
 const activeBots = new Map();   // Map<number, socket>
-const pendingPairs = new Map(); // Map<number, timestamp> — locks in-flight pair requests
+const pendingPairs = new Map(); // Map<number, timestamp>
 
-// ── Baileys version (fetched once) ──────────────────────────
-let BAILEYS_VERSION = null;
-async function getBaileysVersion() {
-    if (!BAILEYS_VERSION) {
+// ── WA Web version (fetched once via the CORRECT helper) ────
+let WA_VERSION = null;
+async function getWaVersion() {
+    if (!WA_VERSION) {
         try {
-            const { version } = await fetchLatestBaileysVersion();
-            BAILEYS_VERSION = version;
+            // CRITICAL: fetchLatestBaileysVersion() is stale and causes
+            // "Couldn't link device". Use fetchLatestWaWebVersion().
+            const { version } = await fetchLatestWaWebVersion();
+            WA_VERSION = version;
+            console.log(fancy(`📡 WA Web version: ${version.join(".")}`));
         } catch (e) {
-            console.error("fetchLatestBaileysVersion failed, using fallback:", e.message);
-            BAILEYS_VERSION = [2, 3000, 1023223821]; // safe fallback
+            console.error("fetchLatestWaWebVersion failed:", e.message);
+            // Fallback: known-good recent version (update if WhatsApp rotates)
+            WA_VERSION = [2, 3000, 1042466098];
         }
     }
-    return BAILEYS_VERSION;
+    return WA_VERSION;
 }
 
-// ── Custom Auth State using MongoDB ─────────────────────────
-/**
- * Writes/reads Baileys auth state to MongoDB using ATOMIC dotted-path
- * updates. This prevents concurrent `set()` calls (pre-keys, sessions,
- * app-state-sync-keys, etc.) from clobbering each other during handshake.
- */
+// ── MongoDB Auth State (LID-aware for Baileys 7.x) ──────────
 async function useMongoDBAuthState(number) {
-    // 1. Ensure a session document exists
     let doc = await Session.findOne({ number }).lean();
     if (!doc) {
         doc = await Session.create({ number, creds: {}, keys: {} });
     }
 
-    // 2. Load or init creds
     let creds = doc?.creds?.creds
         ? JSON.parse(JSON.stringify(doc.creds.creds), BufferJSON.reviver)
         : initAuthCreds();
 
     if (!doc?.creds?.creds) {
-        // Persist freshly initialized creds
         await Session.updateOne(
             { number },
             { $set: { "creds.creds": JSON.parse(JSON.stringify(creds, BufferJSON.replacer)) } }
@@ -100,7 +91,9 @@ async function useMongoDBAuthState(number) {
             keys: {
                 get: async (type, ids) => {
                     const data = {};
-                    // Projection: only pull the category we need
+                    // Projection: only pull the category we need.
+                    // v7 key types include: pre-key, session, sender-key, sender-key-memory,
+                    // app-state-sync-key, app-state-sync-version, lid-mapping, device-list, tctoken
                     const currentDoc = await Session.findOne(
                         { number },
                         { [`keys.${type}`]: 1 }
@@ -114,6 +107,8 @@ async function useMongoDBAuthState(number) {
                     return data;
                 },
                 set: async (data) => {
+                    // Atomic dotted-path updates prevent concurrent clobbering
+                    // during the pairing handshake (the #1 cause of failed links).
                     const $set = {};
                     const $unset = {};
                     for (const category in data) {
@@ -152,15 +147,15 @@ async function useMongoDBAuthState(number) {
     };
 }
 
-// ── Bot Bootstrap (Per User) ────────────────────────────────
+// ── Bot Bootstrap ───────────────────────────────────────────
 async function startUserBot(number, isNew = false) {
     if (activeBots.has(number)) return { conn: activeBots.get(number) };
 
     console.log(fancy(`🔄 Starting socket for ${number}${isNew ? " (new pair)" : ""}...`));
     const { state, saveCreds } = await useMongoDBAuthState(number);
-    const version = await getBaileysVersion();
+    const version = await getWaVersion();
 
-    // Only use the cacheable key store for REGISTERED sessions.
+    // Only use cacheable key store for REGISTERED sessions.
     // During initial pairing the cache stores `null` reads which break the handshake.
     const isRegistered = !!state.creds?.registered;
 
@@ -173,7 +168,8 @@ async function startUserBot(number, isNew = false) {
                 : state.keys
         },
         logger: pino({ level: "silent" }),
-        browser: Browsers.ubuntu("303-XMD"),
+        // macOS Chrome is a valid desktop identity. Do NOT use ubuntu() for pairing.
+        browser: Browsers.macOS("Chrome"),
         syncFullHistory: false,
         generateHighQualityLinkPreview: false
     });
@@ -181,7 +177,6 @@ async function startUserBot(number, isNew = false) {
     activeBots.set(number, conn);
     conn.ev.on("creds.update", saveCreds);
 
-    // Guard so connection.close and pairing failure don't both reconnect
     let closed = false;
 
     conn.ev.on("connection.update", async (update) => {
@@ -209,7 +204,7 @@ async function startUserBot(number, isNew = false) {
             activeBots.delete(number);
             pendingPairs.delete(number);
 
-            // Case 1: explicitly unlinked by user
+            // Explicitly unlinked by user
             if (statusCode === DisconnectReason.loggedOut) {
                 console.log(fancy(`❌ ${number} logged out. Deleting session.`));
                 try {
@@ -224,9 +219,8 @@ async function startUserBot(number, isNew = false) {
                 return;
             }
 
-            // Case 2: pairing never completed — do NOT loop
-            const stillRegistered = !!state.creds?.registered;
-            if (!stillRegistered) {
+            // Pairing never completed — DO NOT loop
+            if (!state.creds?.registered) {
                 console.log(fancy(`⏹️ ${number} pairing did not complete. Not reconnecting.`));
                 try {
                     await Session.deleteOne({ number });
@@ -236,7 +230,7 @@ async function startUserBot(number, isNew = false) {
                 return;
             }
 
-            // Case 3: transient disconnect on a registered session → reconnect
+            // Transient disconnect on registered session — reconnect
             console.log(fancy(`🔄 Reconnecting ${number} in 5s (code: ${statusCode || "unknown"})...`));
             setTimeout(() => {
                 startUserBot(number).catch(e =>
@@ -246,13 +240,12 @@ async function startUserBot(number, isNew = false) {
         }
     });
 
-    // ── Message handling ──────────────────────────────────
+    // ── Messages ──────────────────────────────────────────
     conn.ev.on("messages.upsert", async (m) => {
         if (m.type !== "notify") return;
         const msg = m.messages?.[0];
         if (!msg?.message) return;
 
-        // Channel auto-react
         if (config.newsletterJid && msg.key.remoteJid === config.newsletterJid) {
             if (config.autoReactChannel !== false) {
                 try {
@@ -290,7 +283,7 @@ async function startUserBot(number, isNew = false) {
     // ── Pairing code request ──────────────────────────────
     if (isNew) {
         try {
-            // Wait until the WS is fully connected before requesting a code
+            // Wait for the socket to be ready before requesting a code.
             await new Promise((resolve, reject) => {
                 const t = setTimeout(() => reject(new Error("WS handshake timed out")), 25000);
                 const handler = (u) => {
@@ -301,21 +294,22 @@ async function startUserBot(number, isNew = false) {
                     }
                 };
                 conn.ev.on("connection.update", handler);
-                // Also allow immediate resolution if already connected
                 if (activeBots.has(number)) {
                     setTimeout(() => { clearTimeout(t); resolve(); }, 2500);
                 }
             });
 
+            // v7.2.0+: requestPairingCode THROWS if WhatsApp refuses
+            // (e.g. rate-overlimit). Catch it — do not return a ghost code.
             const code = await conn.requestPairingCode(number);
             if (!code) throw new Error("requestPairingCode returned empty");
 
-            // Clean up failed attempt if pairing doesn't complete in 90s
+            // Auto-cleanup if pairing doesn't complete in 90s
             pendingPairs.set(number, Date.now());
             setTimeout(async () => {
                 if (pendingPairs.has(number) && !activeBots.get(number)?.user) {
-                    const stillPending = pendingPairs.get(number);
-                    if (stillPending && Date.now() - stillPending >= 90000) {
+                    const started = pendingPairs.get(number);
+                    if (started && Date.now() - started >= 90000) {
                         pendingPairs.delete(number);
                         try { await conn.ws.close(); } catch {}
                         activeBots.delete(number);
@@ -339,10 +333,9 @@ async function startUserBot(number, isNew = false) {
     return { conn };
 }
 
-// ── Load all existing sessions on startup ───────────────────
+// ── Load registered sessions on startup ─────────────────────
 async function loadAllSessions() {
     try {
-        // Only boot sessions that actually finished pairing
         const sessions = await Session.find({ "creds.creds.registered": true }).lean();
         console.log(fancy(`📂 Found ${sessions.length} registered sessions. Booting...`));
         for (const s of sessions) {
@@ -356,7 +349,7 @@ async function loadAllSessions() {
 }
 setTimeout(loadAllSessions, 3000);
 
-// ── Web Dashboard & APIs ────────────────────────────────────
+// ── Web APIs ────────────────────────────────────────────────
 app.use(express.static(path.join(__dirname, "public")));
 app.get("/", (_, res) => res.sendFile(path.join(__dirname, "public", "index.html")));
 
@@ -371,16 +364,13 @@ app.get("/api/status", (_, res) => {
     });
 });
 
-// Simple per-IP rate limiter for /api/pair
-const pairAttempts = new Map(); // ip -> { count, resetAt }
+// Rate limiter
+const pairAttempts = new Map();
 function pairRateLimit(req, res, next) {
     const ip = req.ip || req.connection.remoteAddress || "unknown";
     const now = Date.now();
     const entry = pairAttempts.get(ip) || { count: 0, resetAt: now + 60_000 };
-    if (now > entry.resetAt) {
-        entry.count = 0;
-        entry.resetAt = now + 60_000;
-    }
+    if (now > entry.resetAt) { entry.count = 0; entry.resetAt = now + 60_000; }
     entry.count++;
     pairAttempts.set(ip, entry);
     if (entry.count > 5) {
@@ -390,7 +380,6 @@ function pairRateLimit(req, res, next) {
 }
 
 app.get("/api/pair", pairRateLimit, async (req, res) => {
-    // Fail closed
     if (!PAIR_KEY) {
         return res.status(500).json({ error: "PAIR_KEY not configured on server." });
     }
@@ -413,18 +402,13 @@ app.get("/api/pair", pairRateLimit, async (req, res) => {
         return res.status(409).json({ error: "A pairing request for this number is already in progress. Wait ~90s." });
     }
     if (activeBots.size + pendingPairs.size >= MAX_BOTS) {
-        return res.status(503).json({
-            error: `Server is at maximum capacity (${MAX_BOTS} bots). Try again later.`
-        });
+        return res.status(503).json({ error: `Server is at maximum capacity (${MAX_BOTS} bots). Try again later.` });
     }
 
     try {
         console.log(fancy(`📱 Requesting pairing code for ${cleanNumber}...`));
         const { code } = await startUserBot(cleanNumber, true);
-
-        if (!code) {
-            return res.status(500).json({ error: "Failed to generate code. Try again." });
-        }
+        if (!code) return res.status(500).json({ error: "Failed to generate code. Try again." });
 
         console.log(fancy(`✅ Code for ${cleanNumber}: ${code}`));
         return res.json({ success: true, code });
@@ -434,25 +418,20 @@ app.get("/api/pair", pairRateLimit, async (req, res) => {
     }
 });
 
-// ── Express Server ─────────────────────────────────────────
+// ── Server + Graceful Shutdown ──────────────────────────────
 const server = app.listen(PORT, () => {
     console.log(fancy(`🌐 Multi-User Dashboard: http://localhost:${PORT}`));
 });
 
-// ── Graceful Shutdown (Render/Heroku SIGTERM) ──────────────
 async function shutdown(signal) {
     console.log(fancy(`⏹️  Received ${signal}. Shutting down gracefully…`));
     server.close();
     for (const [num, conn] of activeBots) {
-        try {
-            await conn.ws.close();
-        } catch (e) {
+        try { await conn.ws.close(); } catch (e) {
             console.error(`Close socket ${num} failed:`, e.message);
         }
     }
-    try {
-        await mongoose.connection.close();
-    } catch {}
+    try { await mongoose.connection.close(); } catch {}
     process.exit(0);
 }
 process.on("SIGTERM", () => shutdown("SIGTERM"));
