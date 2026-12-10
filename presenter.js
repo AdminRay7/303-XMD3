@@ -1,25 +1,24 @@
-// presenter.js — 303-XMD message handler
-const fs = require('fs-extra');
-const path = require('path');
-const axios = require('axios');
-const config = require('./config');
-const { fancy } = require('./lib/font');
-const { User, ChannelSubscriber } = require('./database/models');
+// presenter.js — 303-XMD · THE LAST KEY
+const fs = require("fs-extra");
+const path = require("path");
+const axios = require("axios");
+const config = require("./config");
+const { fancy } = require("./lib/font");
+const { User, ChannelSubscriber } = require("./database/models");
 
-// Per-user AI cooldown (jid -> timestamp)
+// ── Per-user AI cooldown ────────────────────────────────────
 const aiCooldown = new Map();
-const AI_COOLDOWN_MS = 8000;
-
+const AI_COOLDOWN_MS = config.aiCooldownMs || 8000;
 const COMMAND_TIMEOUT_MS = 30000;
 
-// Normalize owner numbers for safe equality matching
+// ── Helpers ─────────────────────────────────────────────────
 function isOwnerNumber(senderJid) {
-    const raw = (senderJid || '').split('@')[0].split(':')[0];
-    const ownerList = String(config.ownerNumber || '')
-        .split(',')
-        .map(s => s.trim().replace(/\D/g, ''))
+    const raw = (senderJid || "").split("@")[0].split(":")[0].replace(/\D/g, "");
+    const owners = String(config.ownerNumber || "")
+        .split(",")
+        .map(s => s.trim().replace(/\D/g, ""))
         .filter(Boolean);
-    return ownerList.includes(raw.replace(/\D/g, ''));
+    return owners.includes(raw);
 }
 
 function getBody(msg) {
@@ -29,7 +28,7 @@ function getBody(msg) {
     if (m.imageMessage?.caption) return m.imageMessage.caption;
     if (m.videoMessage?.caption) return m.videoMessage.caption;
     if (m.buttonsResponseMessage?.selectedButtonId) return m.buttonsResponseMessage.selectedButtonId;
-    return '';
+    return "";
 }
 
 module.exports = async (conn, m) => {
@@ -41,17 +40,16 @@ module.exports = async (conn, m) => {
         const from = msg.key.remoteJid;
         const type = Object.keys(msg.message)[0];
         const sender = msg.key.participant || msg.key.remoteJid;
-        const pushname = msg.pushName || 'Unknown Soul';
+        const pushname = msg.pushName || "Unknown Soul";
 
         // ── Button interactions ─────────────────────────────
-        if (type === 'buttonsResponseMessage') {
+        if (type === "buttonsResponseMessage") {
             const buttonMsg = msg.message.buttonsResponseMessage;
             const buttonId = buttonMsg?.selectedButtonId;
-            const text = buttonMsg?.selectedDisplayText || '';
-
+            const text = buttonMsg?.selectedDisplayText || "";
             console.log(fancy(`[BUTTON] ${sender} pressed: ${buttonId}`));
 
-            const menuPath = path.join(__dirname, 'commands', 'main', 'menu.js');
+            const menuPath = path.join(__dirname, "commands", "main", "menu.js");
             if (fs.existsSync(menuPath)) {
                 try {
                     delete require.cache[require.resolve(menuPath)];
@@ -64,20 +62,20 @@ module.exports = async (conn, m) => {
                         });
                     }
                 } catch (e) {
-                    console.error('Button handler error:', e);
+                    console.error("Button handler error:", e.message);
                 }
             }
             return;
         }
 
         const body = getBody(msg);
-        const isGroup = from.endsWith('@g.us');
+        const isGroup = from.endsWith("@g.us");
         const isOwner = isOwnerNumber(sender) || !!msg.key.fromMe;
-        const prefix = config.prefix || '.';
+        const prefix = config.prefix || ".";
         const isCmd = body && body.startsWith(prefix);
         const command = isCmd
             ? body.slice(prefix.length).trim().split(/\s+/)[0].toLowerCase()
-            : '';
+            : "";
         const args = body ? body.trim().split(/\s+/).slice(1) : [];
 
         // Skip our own newsletter channel
@@ -86,19 +84,19 @@ module.exports = async (conn, m) => {
         // ── Auto read ───────────────────────────────────────
         if (config.autoRead) {
             try { await conn.readMessages([msg.key]); }
-            catch (e) { console.error('Auto read error:', e.message); }
+            catch (e) { console.error("Auto read error:", e.message); }
         }
 
         // ── Auto react (DMs only) ───────────────────────────
         if (config.autoReact && !msg.key.fromMe && !isGroup) {
             try {
-                const reactions = ['🥀', '❤️', '🔥', '⭐', '✨'];
+                const reactions = ["🥀", "❤️", "🔥", "⭐", "✨"];
                 const r = reactions[Math.floor(Math.random() * reactions.length)];
                 await conn.sendMessage(from, { react: { text: r, key: msg.key } });
-            } catch (e) { console.error('Auto react error:', e.message); }
+            } catch (e) { console.error("Auto react error:", e.message); }
         }
 
-        // ── Ensure user record (needed for both save + spam) ─
+        // ── Ensure user record (for spam + save) ────────────
         let user = null;
         if (!isGroup && !isOwner) {
             try {
@@ -109,8 +107,7 @@ module.exports = async (conn, m) => {
                         name: pushname,
                         lastActive: new Date(),
                         messageCount: 1,
-                        spamCount: 0,
-                        lastMessageTime: 0
+                        spamCount: 0
                     });
                     await user.save();
                 } else {
@@ -119,14 +116,14 @@ module.exports = async (conn, m) => {
                     await user.save();
                 }
                 if (config.autoSave) console.log(fancy(`[SAVE] ${pushname} (${sender})`));
-            } catch (e) { console.error('Auto save error:', e.message); }
+            } catch (e) { console.error("Auto save error:", e.message); }
         }
 
         // ── Work mode ───────────────────────────────────────
-        if (config.workMode === 'private' && !isOwner) return;
+        if (config.workMode === "private" && !isOwner) return;
 
         // ── Channel subscription (non-blocking notice) ──────
-        if (!isOwner && !isGroup && config.channelLink) {
+        if (!isOwner && !isGroup && config.channelLink && config.autoSubscribeChannel !== false) {
             try {
                 let sub = await ChannelSubscriber.findOne({ jid: sender, isActive: true });
                 if (!sub) {
@@ -139,7 +136,7 @@ module.exports = async (conn, m) => {
                     });
                     await conn.sendMessage(from, {
                         text: fancy(
-                            `╭── • 🥀 • ──╮\n  ${fancy('ᴄʜᴀɴɴᴇʟ ꜱᴜʙꜱᴄʀɪᴘᴛɪᴏɴ')}\n╰── • 🥀 • ──╯\n\n` +
+                            `╭── • 🔑 • ──╮\n  ${fancy("ᴄʜᴀɴɴᴇʟ ꜱᴜʙꜱᴄʀɪᴘᴛɪᴏɴ")}\n╰── • 🔑 • ──╯\n\n` +
                             `✅ Auto-subscribed!\n\n🔗 ${config.channelLink}\n\nYou can now use all features.`
                         )
                     });
@@ -148,65 +145,52 @@ module.exports = async (conn, m) => {
                     sub.lastActive = new Date();
                     await sub.save();
                 }
-            } catch (e) { console.error('Channel sub error:', e.message); }
+            } catch (e) { console.error("Channel sub error:", e.message); }
         }
 
-        // ── Anti-bug (safer: count invisible chars) ─────────
+        // ── Anti-bug (safer ratio check) ────────────────────
         if (config.antibug && body) {
-            const invisibleCount = (body.match(/[\u200B-\u200F\u202A-\u202E\u2066-\u2069]/g) || []).length;
-            // Only act if message is *mostly* invisible junk (avoids false positives on Arabic/Hebrew/emoji ZWJ)
-            if (invisibleCount > 0 && invisibleCount >= body.length * 0.4) {
+            const invisible = (body.match(/[\u200B-\u200F\u202A-\u202E\u2066-\u2069]/g) || []).length;
+            if (invisible > 0 && invisible >= body.length * 0.4) {
                 try {
                     await conn.sendMessage(from, { delete: msg.key });
                     await conn.sendMessage(from, {
-                        text: fancy(`🚫 ʙᴜɢ ᴅᴇᴛᴇᴄᴛᴇᴅ\n@${sender.split('@')[0]} sent malicious content`),
+                        text: fancy(`🚫 ʙᴜɢ ᴅᴇᴛᴇᴄᴛᴇᴅ\n@${sender.split("@")[0]} sent malicious content`),
                         mentions: [sender]
                     });
                     return;
-                } catch (e) { console.error('Antibug error:', e.message); }
+                } catch (e) { console.error("Antibug error:", e.message); }
             }
         }
 
-        // ── Anti-spam ───────────────────────────────────────
+        // ── Anti-spam (DMs only) ────────────────────────────
         if (config.antispam && !isOwner && !isGroup && user) {
             try {
                 const now = Date.now();
-                const diff = now - (user.lastMessageTime || 0);
-                if (diff < 60000) {
-                    user.spamCount = (user.spamCount || 0) + 1;
-                } else {
-                    user.spamCount = 0;
-                }
-                user.lastMessageTime = now;
+                const last = user.lastMessageTime ? new Date(user.lastMessageTime).getTime() : 0;
+                const diff = now - last;
+
+                user.spamCount = diff < 60000 ? (user.spamCount || 0) + 1 : 0;
+                user.lastMessageTime = new Date(now);
 
                 if (user.spamCount >= 5) {
-                    user.spamCount = 0;  // reset even if action fails
+                    user.spamCount = 0;
                     await user.save();
-                    if (isGroup) {
-                        try {
-                            await conn.groupParticipantsUpdate(from, [sender], 'remove');
-                            await conn.sendMessage(from, {
-                                text: fancy(`🚫 ꜱᴘᴀᴍᴍᴇʀ ʀᴇᴍᴏᴠᴇᴅ\n@${sender.split('@')[0]} removed for spamming`),
-                                mentions: [sender]
-                            });
-                        } catch (e) { console.error('Spam-remove error:', e.message); }
-                    } else {
-                        try { await conn.updateBlockStatus(sender, 'block'); }
-                        catch (e) { console.error('Spam-block error:', e.message); }
-                    }
+                    try { await conn.updateBlockStatus(sender, "block"); }
+                    catch (e) { console.error("Spam-block error:", e.message); }
                 } else {
                     await user.save();
                 }
-            } catch (e) { console.error('Antispam error:', e.message); }
+            } catch (e) { console.error("Antispam error:", e.message); }
         }
 
         // ── Auto-block by country code ──────────────────────
         if (Array.isArray(config.autoblock) && config.autoblock.length > 0 && !isOwner) {
-            const num = (sender.split('@')[0] || '').replace(/\D/g, '');
+            const num = (sender.split("@")[0] || "").replace(/\D/g, "");
             const code = num.slice(0, 3);
             if (code && config.autoblock.includes(code)) {
-                try { await conn.updateBlockStatus(sender, 'block'); }
-                catch (e) { console.error('Autoblock error:', e.message); }
+                try { await conn.updateBlockStatus(sender, "block"); }
+                catch (e) { console.error("Autoblock error:", e.message); }
                 return;
             }
         }
@@ -217,11 +201,11 @@ module.exports = async (conn, m) => {
                 try {
                     await conn.sendMessage(from, { delete: msg.key });
                     await conn.sendMessage(from, {
-                        text: fancy(`⚠️ ᴀɴᴛɪʟɪɴᴋ\n@${sender.split('@')[0]} links not allowed`),
+                        text: fancy(`⚠️ ᴀɴᴛɪʟɪɴᴋ\n@${sender.split("@")[0]} links not allowed`),
                         mentions: [sender]
                     });
                     return;
-                } catch (e) { console.error('Antilink error:', e.message); }
+                } catch (e) { console.error("Antilink error:", e.message); }
             }
 
             if (config.antiscam && Array.isArray(config.scamWords) && body) {
@@ -230,11 +214,11 @@ module.exports = async (conn, m) => {
                     try {
                         await conn.sendMessage(from, { delete: msg.key });
                         await conn.sendMessage(from, {
-                            text: fancy(`⚠️ ꜱᴄᴀᴍ ᴀʟᴇʀᴛ!\n@${sender.split('@')[0]} sent scam content`),
+                            text: fancy(`⚠️ ꜱᴄᴀᴍ ᴀʟᴇʀᴛ!\n@${sender.split("@")[0]} sent scam content`),
                             mentions: [sender]
                         });
                         return;
-                    } catch (e) { console.error('Antiscam error:', e.message); }
+                    } catch (e) { console.error("Antiscam error:", e.message); }
                 }
             }
 
@@ -244,22 +228,22 @@ module.exports = async (conn, m) => {
                     try {
                         await conn.sendMessage(from, { delete: msg.key });
                         await conn.sendMessage(from, {
-                            text: fancy(`🚫 ᴀɴᴛɪᴘᴏʀɴ\n@${sender.split('@')[0]} content deleted`),
+                            text: fancy(`🚫 ᴀɴᴛɪᴘᴏʀɴ\n@${sender.split("@")[0]} content deleted`),
                             mentions: [sender]
                         });
                         return;
-                    } catch (e) { console.error('Antiporn error:', e.message); }
+                    } catch (e) { console.error("Antiporn error:", e.message); }
                 }
             }
 
-            if (config.antimedia && config.antimedia !== 'off') {
+            if (config.antimedia && config.antimedia !== "off") {
                 const mediaTypes = {
-                    imageMessage: 'photo',
-                    videoMessage: 'video',
-                    stickerMessage: 'sticker'
+                    imageMessage: "image",
+                    videoMessage: "video",
+                    stickerMessage: "sticker"
                 };
                 if (mediaTypes[type] &&
-                    (config.antimedia === 'all' || config.antimedia === mediaTypes[type])) {
+                    (config.antimedia === "all" || config.antimedia === mediaTypes[type])) {
                     try {
                         await conn.sendMessage(from, { delete: msg.key });
                         await conn.sendMessage(from, {
@@ -267,13 +251,14 @@ module.exports = async (conn, m) => {
                             mentions: [sender]
                         });
                         return;
-                    } catch (e) { console.error('Antimedia error:', e.message); }
+                    } catch (e) { console.error("Antimedia error:", e.message); }
                 }
             }
         }
 
-        // ── AI chatbot (DMs only, with cooldown) ────────────
+        // ── AI chatbot (DMs only, cooldown, toggleable) ─────
         if (
+            config.aiEnabled !== false &&
             !isCmd && !msg.key.fromMe && !isGroup &&
             body && body.trim().length > 1 && config.aiModel
         ) {
@@ -281,54 +266,47 @@ module.exports = async (conn, m) => {
             if (Date.now() - last >= AI_COOLDOWN_MS) {
                 aiCooldown.set(sender, Date.now());
                 if (config.autoTyping) {
-                    try { await conn.sendPresenceUpdate('composing', from); }
-                    catch (_) {}
+                    try { await conn.sendPresenceUpdate("composing", from); } catch {}
                 }
                 try {
                     const res = await axios.get(
                         `${config.aiModel}${encodeURIComponent(body)}`,
                         { timeout: 15000 }
                     );
-                    const aiText = typeof res.data === 'string'
-                        ? res.data
-                        : JSON.stringify(res.data);
+                    const aiText = typeof res.data === "string" ? res.data : JSON.stringify(res.data);
                     const response =
-                        `╭─── • 🥀 • ───╮\n   ʀ ᴇ ᴘ ʟ ʏ\n╰─── • 🥀 • ───╯\n\n` +
-                        `${fancy(aiText)}\n\n_ᴅᴇᴠᴇʟᴏᴘᴇʀ: ꜱᴛᴀɴʏᴛᴢ_`;
+                        `╭─── • 🔑 • ───╮\n   ʀ ᴇ ᴘ ʟ ʏ\n╰─── • 🔑 • ───╯\n\n` +
+                        `${fancy(aiText)}\n\n_${config.footer || "303-XMD — THE LAST KEY"}_`;
                     await conn.sendMessage(from, { text: response }, { quoted: msg });
-                } catch (e) { console.error('AI error:', e.message); }
+                } catch (e) { console.error("AI error:", e.message); }
             }
         }
 
         // ── Commands ────────────────────────────────────────
         if (isCmd) {
             if (config.autoTyping) {
-                try { await conn.sendPresenceUpdate('composing', from); }
-                catch (_) {}
+                try { await conn.sendPresenceUpdate("composing", from); } catch {}
             }
 
-            const cmdRoot = path.join(__dirname, 'commands');
+            const cmdRoot = path.join(__dirname, "commands");
             if (!fs.existsSync(cmdRoot)) return;
 
             let commandFound = false;
             let commandModule = null;
 
-            const findCommand = (dir) => {
+            const findCommand = dir => {
                 if (commandFound) return;
                 let items;
-                try { items = fs.readdirSync(dir); }
-                catch { return; }
+                try { items = fs.readdirSync(dir); } catch { return; }
 
                 for (const item of items) {
                     if (commandFound) return;
                     const itemPath = path.join(dir, item);
                     let stat;
-                    try { stat = fs.statSync(itemPath); }
-                    catch { continue; }
+                    try { stat = fs.statSync(itemPath); } catch { continue; }
 
                     if (stat.isDirectory()) {
-                        // Skip hidden and node_modules
-                        if (item.startsWith('.') || item === 'node_modules') continue;
+                        if (item.startsWith(".") || item === "node_modules") continue;
                         findCommand(itemPath);
                         if (commandFound) return;
                     } else if (item === `${command}.js`) {
@@ -347,9 +325,9 @@ module.exports = async (conn, m) => {
 
             findCommand(cmdRoot);
 
-            if (commandModule && typeof commandModule.execute === 'function') {
-                const timeout = new Promise((_, reject) =>
-                    setTimeout(() => reject(new Error('Command timeout')), COMMAND_TIMEOUT_MS)
+            if (commandModule && typeof commandModule.execute === "function") {
+                const timeout = new Promise((_, rej) =>
+                    setTimeout(() => rej(new Error("Command timeout")), COMMAND_TIMEOUT_MS)
                 );
                 try {
                     await Promise.race([
@@ -359,21 +337,18 @@ module.exports = async (conn, m) => {
                         timeout
                     ]);
                 } catch (err) {
-                    console.error('Command runtime error:', err.message);
-                    await conn.sendMessage(from, {
-                        text: fancy(`❌ Error: ${err.message}`)
-                    });
+                    console.error("Command runtime error:", err.message);
+                    await conn.sendMessage(from, { text: fancy(`❌ Error: ${err.message}`) });
                 }
-            } else if (command !== 'menu') {
+            } else if (command !== "menu") {
                 await conn.sendMessage(from, {
                     text: fancy(
-                        `❌ Command "${command}" not found.\n\n` +
-                        `📋 Type ${prefix}menu for available commands.`
+                        `❌ Command "${command}" not found.\n\n📋 Type ${prefix}menu for available commands.`
                     )
                 });
             }
         }
     } catch (err) {
-        console.error('Handler error:', err);
+        console.error("Handler error:", err);
     }
 };
