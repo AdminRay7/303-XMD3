@@ -1,61 +1,32 @@
 // database/models.js — 303-XMD · THE LAST KEY
 const mongoose = require("mongoose");
 
-// ── Shared JID validator ─────────────────────────────────────
 const jidValidator = {
     validator: v => /@(s\.whatsapp\.net|g\.us|broadcast|newsletter)$/.test(v),
     message: props => `${props.value} is not a valid WhatsApp JID`
 };
 
-// ── User ─────────────────────────────────────────────────────
 const userSchema = new mongoose.Schema(
     {
         jid: { type: String, required: true, unique: true, validate: jidValidator },
         name: { type: String, default: "Unknown" },
-        deviceId: { type: String },
-        linkedAt: { type: Date, default: Date.now },
         isActive: { type: Boolean, default: true },
-        mustFollowChannel: { type: Boolean, default: false },
-        lastActive: { type: Date, default: Date.now },
-        lastMessageTime: { type: Date }, // kept as Date — no migration needed
+        lastMessageTime: { type: Date }, 
         messageCount: { type: Number, default: 0 },
-        spamCount: { type: Number, default: 0 },
-        warnings: { type: Number, default: 0 },
-        joinedGroups: [{ type: String }],
-        joinedAt: { type: Date, default: Date.now }
+        spamCount: { type: Number, default: 0 }
     },
     { timestamps: true }
 );
 
-// ── Group ────────────────────────────────────────────────────
-const groupSchema = new mongoose.Schema(
-    {
-        jid: { type: String, required: true, unique: true, validate: jidValidator },
-        name: { type: String, default: "" },
-        sleeping: { type: Boolean, default: false },
-        participants: [{ type: String }]
-    },
-    { timestamps: true }
-);
+// NEW: Session Schema for Multi-User
+const sessionSchema = new mongoose.Schema({
+    number: { type: String, required: true, unique: true },
+    creds: { type: Object, required: true }, // Baileys auth creds
+    keys: { type: Object, required: true },  // Baileys auth keys
+    updatedAt: { type: Date, default: Date.now }
+});
 
-// ── ChannelSubscriber ────────────────────────────────────────
-const channelSubscriberSchema = new mongoose.Schema(
-    {
-        jid: { type: String, required: true, unique: true, validate: jidValidator },
-        name: { type: String, default: "Unknown" },
-        subscribedAt: { type: Date, default: Date.now },
-        lastActive: { type: Date, default: Date.now },
-        isActive: { type: Boolean, default: true },
-        autoFollow: { type: Boolean, default: true }
-    },
-    { timestamps: true }
-);
-
-// ── Safe model registration ─────────────────────────────────
 module.exports = {
     User: mongoose.models.User || mongoose.model("User", userSchema),
-    Group: mongoose.models.Group || mongoose.model("Group", groupSchema),
-    ChannelSubscriber:
-        mongoose.models.ChannelSubscriber ||
-        mongoose.model("ChannelSubscriber", channelSubscriberSchema)
+    Session: mongoose.models.Session || mongoose.model("Session", sessionSchema),
 };
