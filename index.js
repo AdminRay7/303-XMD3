@@ -42,57 +42,76 @@ process.on("uncaughtException", err => console.error(fancy("⚠️ Uncaught Exce
 const activeBots = new Map(); // Map<number, socket>
 
 // ── Custom Auth State using MongoDB ─────────────────────────
-// This replaces useMultiFileAuthState so Render doesn't lose sessions
 async function useMongoDBAuthState(number) {
-    const writeData = async (data, key) => {
-        const value = JSON.parse(JSON.stringify(data, BufferJSON.replacer));
-        await Session.updateOne({ number }, { $set: { [`creds.${key}`]: value, updatedAt: new Date() } });
-    };
-    const readData = async (key) => {
-        const doc = await Session.findOne({ number });
-        return doc && doc.creds && doc.creds[key] ? JSON.parse(JSON.stringify(doc.creds[key]), BufferJSON.reviver) : null;
-    };
-    const removeData = async (key) => {
-        await Session.updateOne({ number }, { $unset: { [`creds.${key}`]: 1 } });
-    };
-
+    // 1. Fetch existing session or create a blank one
     let doc = await Session.findOne({ number });
     if (!doc) {
         doc = await Session.create({
             number,
-            creds: { creds: JSON.parse(JSON.stringify(initAuthCreds(), BufferJSON.replacer)), keys: {} },
+            creds: {},
+            keys: {}
         });
+    }
+
+    const writeData = async (data, key) => {
+        const value = JSON.parse(JSON.stringify(data, BufferJSON.replacer));
+        await Session.updateOne({ number }, { $set: { [`creds.${key}`]: value, updatedAt: new Date() } });
+    };
+
+    const readData = async (key) => {
+        const currentDoc = await Session.findOne({ number });
+        return currentDoc && currentDoc.creds && currentDoc.creds[key] 
+            ? JSON.parse(JSON.stringify(currentDoc.creds[key]), BufferJSON.reviver) 
+            : null;
+    };
+
+    // 2. Initialize creds
+    let creds = await readData("creds");
+    if (!creds) {
+        creds = initAuthCreds();
+        await writeData(creds, "creds");
     }
 
     return {
         state: {
-            creds: await readData("creds") || initAuthCreds(),
+            creds,
             keys: {
                 get: async (type, ids) => {
                     const data = {};
                     const currentDoc = await Session.findOne({ number });
-                    const keys = currentDoc?.creds?.keys?.[type] || {};
+                    const storedKeys = currentDoc?.keys?.[type] || {};
                     for (const id of ids) {
-                        data[id] = keys[id] ? JSON.parse(JSON.stringify(keys[id]), BufferJSON.reviver) : null;
+                        data[id] = storedKeys[id] 
+                            ? JSON.parse(JSON.stringify(storedKeys[id]), BufferJSON.reviver) 
+                            : null;
                     }
                     return data;
                 },
                 set: async (data) => {
                     const currentDoc = await Session.findOne({ number });
-                    const keys = currentDoc?.creds?.keys || {};
+                    let storedKeys = currentDoc?.keys || {};
+                    
                     for (const category in data) {
-                        keys[category] = keys[category] || {};
+                        storedKeys[category] = storedKeys[category] || {};
                         for (const id in data[category]) {
-                            keys[category][id] = JSON.parse(JSON.stringify(data[category][id], BufferJSON.replacer));
+                            if (data[category][id] === null) {
+                                delete storedKeys[category][id];
+                            } else {
+                                storedKeys[category][id] = JSON.parse(JSON.stringify(data[category][id], BufferJSON.replacer));
+                            }
                         }
                     }
-                    await Session.updateOne({ number }, { $set: { "creds.keys": keys, updatedAt: new Date() } });
+                    
+                    // 🔥 FIX: Save the keys directly to the document, no nested weirdness
+                    await Session.updateOne({ number }, { $set: { keys: storedKeys, updatedAt: new Date() } });
                 }
             }
         },
         saveCreds: async () => {
-            const creds = await readData("creds");
-            await writeData(creds, "creds");
+            const currentDoc = await Session.findOne({ number });
+            if (currentDoc) {
+                 await Session.updateOne({ number }, { $set: { "creds.creds": JSON.parse(JSON.stringify(currentDoc.creds.creds || creds, BufferJSON.replacer)) } });
+            }
         }
     };
 }
@@ -230,9 +249,9 @@ app.get("/api/pair", async (req, res) => {
         return res.json({ error: "This number is already connected and running." });
     }
 
-    // Safety: Limit active bots to prevent Render OOM crash (Max 5 for free tier)
+    // Safety: Limit active bots to prevent Render OOM crash
     if (activeBots.size >= 5) {
-        return res.json({ error: "Server is at maximum capacity (5 bots). Wait for someone to disconnect or upgrade VPS." });
+        return res.json({ error: "Server is at maximum capacity (5 bots). Upgrade VPS to add more." });
     }
 
     try {
