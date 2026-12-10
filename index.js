@@ -1,5 +1,7 @@
 // index.js — 303-XMD · THE LAST KEY
-// Owner: mr presenter · +254 794 376 595
+// VPS-ready: loads .env automatically
+require("dotenv").config(); 
+
 const {
     default: makeWASocket,
     useMultiFileAuthState,
@@ -30,6 +32,7 @@ const MONGODB_URI =
 
 if (!MONGODB_URI) {
     console.error(fancy("❌ MONGODB_URI is not set. Bot cannot start."));
+    console.error(fancy("👉 Create a .env file in the project root and add MONGODB_URI=..."));
     process.exit(1);
 }
 
@@ -42,7 +45,6 @@ mongoose
     .then(() => console.log(fancy("✅ Database connected — 303-XMD is eternal.")))
     .catch(err => {
         console.error("❌ DB Connection Error:", err.message);
-        // Keep running — the dashboard can still serve, but DB features will fail.
     });
 
 // ── Process safety nets ─────────────────────────────────────
@@ -78,7 +80,6 @@ app.get("/api/status", (_, res) => {
 
 // ── API: pair ───────────────────────────────────────────────
 app.get("/api/pair", async (req, res) => {
-    // Optional protection
     const PAIR_KEY = process.env.PAIR_KEY;
     if (PAIR_KEY && req.query.key !== PAIR_KEY) {
         return res.json({ error: "Unauthorized." });
@@ -96,9 +97,7 @@ app.get("/api/pair", async (req, res) => {
         return res.json({ error: "Bot is starting. Wait 15 seconds and refresh." });
     }
     if (!connectionOpen) {
-        return res.json({
-            error: "Socket not open yet. Wait a few seconds, then try again."
-        });
+        return res.json({ error: "Socket not open yet. Wait a few seconds, then try again." });
     }
 
     try {
@@ -109,7 +108,6 @@ app.get("/api/pair", async (req, res) => {
         const formatted = code.match(/.{1,4}/g)?.join("-") || code;
         console.log(fancy(`✅ Pairing code for ${cleanNumber}: ${formatted}`));
 
-        // Non-blocking DB save (represents the bot owner pairing)
         if (mongoose.connection.readyState === 1) {
             User.findOneAndUpdate(
                 { jid: cleanNumber + "@s.whatsapp.net" },
@@ -151,14 +149,12 @@ app.get("/api/stats", async (_, res) => {
     }
 });
 
-// ── Dashboard redirect ──────────────────────────────────────
 app.get("/dashboard", (_, res) => res.redirect("/"));
 
 // ── Bot bootstrap ───────────────────────────────────────────
 let reconnectAttempt = 0;
 
 async function startBot() {
-    // Close any stale socket first
     if (global.conn) {
         try { await global.conn.ws.close(); } catch {}
         global.conn = null;
@@ -234,12 +230,10 @@ async function startBot() {
 
     // ── Message pipeline ────────────────────────────────────
     conn.ev.on("messages.upsert", async m => {
-        // Only handle live incoming messages, never history-sync
         if (m.type !== "notify") return;
         const msg = m.messages?.[0];
         if (!msg?.message) return;
 
-        // Channel / newsletter auto-react
         if (config.newsletterJid && msg.key.remoteJid === config.newsletterJid) {
             if (config.autoReactChannel !== false) {
                 try {
@@ -255,7 +249,6 @@ async function startBot() {
             return;
         }
 
-        // Hand off to presenter.js
         try {
             await require("./presenter")(conn, m);
         } catch (err) {
@@ -294,8 +287,6 @@ startBot().catch(err => {
 
 app.listen(PORT, () => {
     console.log(fancy(`🌐 Dashboard: http://localhost:${PORT}`));
-    if (process.env.RENDER_EXTERNAL_URL)
-        console.log(fancy(`🌍 Public: ${process.env.RENDER_EXTERNAL_URL}`));
 });
 
 module.exports = { startBot, startInsidious: startBot };
